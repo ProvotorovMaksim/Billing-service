@@ -1,0 +1,194 @@
+"""Outbox store and ordered polling. Lease tokens are unique per claim."""
+
+import asyncio, json, os
+from uuid import uuid4, UUID
+from datetime import datetime, UTC
+from db_provider import engine, one, run
+from models import digest
+from settings import brokers
+
+
+async def emit(c, kind, order, payment, **extra):
+    sid = order["subscription_id"]
+    data = {
+        k: order[k]
+        for k in (
+            "product_id",
+            "user_id",
+            "subscription_id",
+            "amount_minor",
+            "currency",
+        )
+    }
+    data.update(
+        order_id=str(order["id"]),
+        payment_id=payment["id"],
+        provider=payment["provider"],
+        **extra,
+    )
+    eid = uuid4()
+    envelope = dict(
+        event_id=str(eid),
+        event_type="billing." + kind,
+        schema_version=1,
+        occurred_at=datetime.now(UTC).isoformat(),
+        aggregate_id=str(sid),
+        correlation_id=str(order["id"]),
+        data=data,
+    )
+
+    async def append(event_id, topic, payload):
+        await run(
+            c,
+            """insert into outbox_events(event_id,event_type,aggregate_type,aggregate_id,topic,payload)
+    values(:id,:kind,'subscription',:sid,:topic,cast(:body as jsonb))""",
+            id=event_id,
+            kind=envelope["event_type"],
+            sid=str(sid),
+            topic=topic,
+            body=json.dumps(payload),
+        )
+
+    await append(eid, "billing.events.v1", envelope)
+    topic = os.getenv("LEGACY_TOPIC")
+    if topic and kind == "payment.succeeded":
+        legacy_id = uuid4()
+        await append(
+            legacy_id,
+            topic,
+            dict(
+                event_id=str(legacy_id),
+                user_id=data["user_id"],
+                subscription_id=sid,
+                payment_id=payment["provider_payment_id"],
+            ),
+        )
+
+
+async def claim():
+    async with engine.begin() as c:
+        return await one(
+            c,
+            """WITH pick AS (
+    SELECT e.event_id FROM outbox_events e WHERE published_at is null and next_retry_at<=now()
+    and (lease_until is null or lease_until<now())
+    and not exists(select 1 from outbox_events x where x.aggregate_id=e.aggregate_id and x.seq<e.seq and x.published_at is null)
+    ORDER BY seq LIMIT 1 FOR UPDATE SKIP LOCKED)
+    UPDATE outbox_events o SET lease_owner=:lease,lease_until=now()+interval '60 seconds',attempts=attempts+1
+    FROM pick WHERE o.event_id=pick.event_id RETURNING o.*""",
+            lease=uuid4(),
+        )
+
+
+async def finish(row, success):
+    async with engine.begin() as c:
+        return (
+            await run(
+                c,
+                """update outbox_events set lease_owner=null, lease_until=null,
+    published_at=case when :ok then now() else null end,
+    last_error=case when :ok then null else 'delivery' end,
+    next_retry_at=now()+make_interval(secs=>least(600,2^least(attempts,10))+random())
+    where event_id=:id and lease_owner=:lease and lease_until>now() and published_at is null""",
+                ok=success,
+                id=row["event_id"],
+                lease=row["lease_owner"],
+            )
+        ).rowcount == 1
+
+
+def producer():
+    from confluent_kafka import Producer
+
+    config = {
+        "bootstrap.servers": brokers(),
+        "acks": "all",
+        "enable.idempotence": True,
+        "delivery.timeout.ms": 10000,
+    }
+    if not brokers():
+        raise RuntimeError("Missing brokers")
+    if os.getenv("APP_ENV") == "production":
+        config.update(
+            {
+                "security.protocol": "SSL",
+                "ssl.ca.location": os.environ["KAFKA_CA"],
+                "ssl.certificate.location": os.environ["KAFKA_CERT"],
+                "ssl.key.location": os.environ["KAFKA_KEY"],
+            }
+        )
+    return Producer(config)
+
+
+def send(producer, row):
+    ack = []
+    producer.produce(
+        row["topic"],
+        key=row["aggregate_id"],
+        value=json.dumps(row["payload"]).encode(),
+        on_delivery=lambda err, msg: ack.append(err is None and msg is not None),
+    )
+    return producer.flush(12) == 0 and ack == [True]
+
+
+async def publish(producer):
+    row = await claim()
+    if not row:
+        return False
+    try:
+        ok = await asyncio.to_thread(send, producer, row)
+    except Exception:
+        ok = False
+    await finish(row, ok)
+    return True
+
+
+async def consume(name, raw, effect, commit):
+    """Reference subscriber: no Kafka offsets committed before DB success."""
+    try:
+        event = json.loads(raw)
+        eid = UUID(event["event_id"])
+        if (
+            event["schema_version"] != 1
+            or not isinstance(event["data"], dict)
+            or event["event_type"]
+            not in {
+                "billing." + s
+                for s in (
+                    "payment.succeeded",
+                    "payment.failed",
+                    "subscription.activated",
+                    "subscription.expired",
+                    "subscription.renewed",
+                    "refund.succeeded",
+                )
+            }
+        ):
+            raise ValueError()
+        for field in (
+            "user_id",
+            "product_id",
+            "subscription_id",
+            "payment_id",
+            "amount_minor",
+        ):
+            if type(event["data"][field]) is not int or event["data"][field] <= 0:
+                raise ValueError()
+    except (KeyError, ValueError, TypeError, AttributeError, RecursionError):
+        async with engine.begin() as c:
+            await run(
+                c,
+                "insert into quarantine(consumer_name,digest) values(:n,:d) on conflict do nothing",
+                n=name,
+                d=digest(raw),
+            )
+    else:
+        async with engine.begin() as c:
+            if await one(
+                c,
+                "insert into consumer_inbox(consumer_name,event_id) values(:n,:id) on conflict do nothing returning event_id",
+                n=name,
+                id=eid,
+            ):
+                await effect(c, event)
+    await commit()
