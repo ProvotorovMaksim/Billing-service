@@ -1,35 +1,83 @@
+name: billing-isolated
+x-app: &app
+  image: billing-local:test
+  build:
+    context: .
+    dockerfile: dockerfile
+  environment: &env
+    DATABASE_URL: postgresql+asyncpg://billing:${POSTGRES_PASSWORD:?generate hex password}@db/billing_test
+    KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    BANK_MODE: "off"
+    JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:-}
+    JWT_AUDIENCE: ${JWT_AUDIENCE:-billing}
+    JWT_ISSUER: ${JWT_ISSUER:-}
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+  stop_grace_period: 60s
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
 services:
   db:
-    image: postgres:15-alpine
-    container_name: postgres_billing_db
+    image: postgres:16
     environment:
-      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_DB: billing_test
+      POSTGRES_USER: billing
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
-    volumes:
-      - postgres_billing_data:/var/lib/postgresql/data
-    networks:
-      - saas_network
-    restart: unless-stopped
-
-  app:
-    build: .
-    container_name: billing-service
-    ports:
-      - "8008:8008"
+    healthcheck:
+      test: ["CMD","pg_isready","-U","billing","-d","billing_test"]
+      interval: 3s
+      retries: 30
+  kafka:
+    image: apache/kafka:3.9.1
     environment:
-      DATABASE_URL: ${DATABASE_URL}
-      KAFKA_BROKER_URL: ${KAFKA_BROKER_URL}
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    healthcheck:
+      test: ["CMD","/opt/kafka/bin/kafka-topics.sh","--bootstrap-server","kafka:9092","--list"]
+      interval: 10s
+      timeout: 15s
+      retries: 15
+  migrate:
+    <<: *app
     depends_on:
-      - db
-    networks:
-      - saas_network
-    restart: unless-stopped
-
-volumes:
-  postgres_billing_data:
-
-networks:
-  saas_network:
-    driver: bridge
-    external: true
+      db:
+        condition: service_healthy
+    command: ["alembic","upgrade","head"]
+  api:
+    <<: *app
+    ports: ["127.0.0.1:8008:8008"]
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8008/health/ready',timeout=4)"]
+  publish:
+    <<: *app
+    command: ["python","worker.py","publish"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
+  reconcile:
+    <<: *app
+    command: ["python","worker.py","reconcile"]
+  expire:
+    <<: *app
+    command: ["python","worker.py","expire"]
+  tests:
+    <<: *app
+    profiles: [test]
+    environment:
+      <<: *env
+      BILLING_TEST: "yes"
+      LOCAL_KAFKA: kafka:9092
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
+    command: ["python","-m","pytest","-q","-p","no:cacheprovider"]

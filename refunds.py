@@ -54,8 +54,14 @@ async def reserve(actor, key, id, data, registry):
     return await finalize(r, fact)
 
 
-async def finalize(r, fact):
+async def finalize(r, fact, hook=None):
     async with engine.begin() as c:
+        if hook:
+            await run(
+                c,
+                "update webhook_inbox set status='DONE',processed_at=now(),next_check=null where id=:i",
+                i=hook["id"],
+            )
         o, p = await payment(c, r["payment_id"])
         r = await one(c, "select * from refunds where id=:id for update", id=r["id"])
         if r["status"] in ("SUCCEEDED", "FAILED"):
@@ -148,10 +154,4 @@ async def notification(row, bank):
             pid=fact.payment,
         )
     require(r, 404)
-    await finalize(r, fact)
-    async with engine.begin() as c:
-        await run(
-            c,
-            "update webhook_inbox set status='DONE',processed_at=now(),next_check=null where id=:i",
-            i=row["id"],
-        )
+    await finalize(r, fact, row)

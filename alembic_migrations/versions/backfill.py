@@ -41,8 +41,6 @@ def upgrade():
         )
     op.execute("ALTER TABLE tariffs ADD CHECK(period_days BETWEEN 1 AND 3650)")
     op.execute("CREATE UNIQUE INDEX tariff_product_name ON tariffs(product_id,name)")
-    op.execute("DROP INDEX ix_tariffs_name")
-    op.execute("CREATE INDEX ix_tariffs_name ON tariffs(name)")
     op.execute(
         "CREATE UNIQUE INDEX active_product ON subscriptions(user_id,product_id) WHERE status='ACTIVE'"
     )

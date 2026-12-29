@@ -1,57 +1,40 @@
-# Billing Service — тарифы, подписки и платежи
+# Billing-service
+Локальная ветка разработки. Внешние платежи выключены. Проект не готов к работе с деньгами.
 
-## Назначение проекта
+## Проверка
+Python 3.12, PostgreSQL 16, Kafka 3.9.1. Используйте отдельную виртуальную среду, игнорируйте исторический venv в Git. Для одноразового Compose используйте новый проект без работающих workers. Тесты очищают billing_test и создают временную базу. Не направляйте их в общую сеть.
 
-Управляет жизненным циклом подписки и связывает SaaS-приложение с платёжной системой ЮKassa.
-
-## Функциональность
-
-Создание и чтение тарифов, создание и поиск подписок, создание платежа в ЮKassa, обработчик уведомления об оплате, публикация события об оплате в Kafka.
-
-## Архитектура
-
-`main.py` подключает роутеры `tariffs.py`, `subscriptions.py` и `payments.py`. PostgreSQL хранит тарифы, подписки и платежи. `yookassa_service.py` оборачивает платёжный SDK, `kafka_producer.py` пишет в топик `payment`.
-
-### С чего начать чтение кода
-
-- [`payments.py`](payments.py)
-- [`db_provider.py`](db_provider.py)
-- [`kafka_producer.py`](kafka_producer.py)
-
-[Граф связей Graphify](graphify-out/graph.html) · [Отчёт Graphify](graphify-out/GRAPH_REPORT.md)
-
-Для поиска по графу из корня репозитория выполните `graphify god-nodes --top 5` или `graphify query "имя функции или модуля"`.
-
-## Технологический стек
-
-Python 3.11, FastAPI, Pydantic, SQLAlchemy, asyncpg, PostgreSQL, Alembic, Confluent Kafka, ЮKassa SDK, Docker Compose.
-
-## Технические решения
-
-Цена определяется по тарифу связанной подписки. Входная и платёжная модели разделены. Стартовый скрипт запускает Alembic перед Uvicorn.
-
-## Запуск проекта
-
-Задайте `DATABASE_URL`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `KAFKA_BROKER_URL`, `YOOKASSA_SHOP_ID`, `YOOKASSA_SECRET_KEY`, `YOOKASSA_RETURN_URL`. Проверьте передачу настроек из окружения в контейнер по `compose.yml`. Подключите доступный Kafka и внешнюю сеть `saas_network`. Выполните `docker compose up --build`. API опубликован на 8008. Локальная миграция — `alembic upgrade head`.
-
-## Примеры API
-
-`GET /tariffs/`, `POST /tariffs/`, `POST /subscriptions/`, `GET /subscriptions/user/{user_id}`, `POST /create/`, `POST /webhook`.
-
-```bash
-curl -i http://localhost:8008/tariffs/
+```sh
+export POSTGRES_PASSWORD=$(openssl rand -hex 24)
+export COMPOSE_PROJECT_NAME=billing-check
+docker compose --profile test config -q
+docker compose build tests
+docker compose run --rm tests
+docker compose down -v   # только в одноразовом тестовом проекте
 ```
 
-## Тестирование
+Локальный демостенд запускается в другом проекте командой `docker compose -p billing-demo up --build` с тем же экспортом пароля. Порт 127.0.0.1:8008. В compose имена БД и адрес Kafka заданы для изолированной сети. JWT_PUBLIC_KEY — PEM с литералами backslash-n либо переносами. Для входа нужен также JWT_ISSUER и JWT_AUDIENCE. Без настройки авторизации доступны публичное чтение и health. Настройки банков в тестовый Compose не передаются.
 
-В исходниках проекта отдельный набор автоматических тестов не обнаружен. Для ручной проверки используйте сценарий из раздела «Примеры API» на тестовой инфраструктуре.
+Для отдельных процессов задайте переменные из .env.example через окружение. Установите requirements.txt, выполните один раз `alembic upgrade head`, затем запустите `uvicorn main:app --host 127.0.0.1 --port 8008 --no-access-log` и отдельно `python worker.py publish`, `python worker.py reconcile`, `python worker.py expire`. Для тестов вне Docker нужны PYTHONPATH=., BILLING_TEST=yes, DATABASE_URL с БД billing_test, LOCAL_KAFKA=127.0.0.1:39192. Запуск `python -m pytest -q`. Без LOCAL_KAFKA интеграция с брокером пропускается.
 
-## Ограничения и дальнейшее развитие
+## HTTP
+RS256 Bearer с положительным sub, exp, iss, aud. Роль user по умолчанию. Заголовок X-User-Id игнорируется.
 
-Нужны проверка происхождения и идемпотентность webhook, согласование Kafka-топика с получателями и проверка ошибок SDK.
+|Маршрут|Поведение|
+|---|---|
+|GET /tariffs и /tariffs/, /tariffs/{id}|Публичный каталог. Старые name, price в рублях, period_days, description сохранены.|
+|POST /tariffs/|Только admin. Цена до двух знаков.|
+|POST /subscriptions/|user_id, tariff_id. Возвращает также id. Создание не выдаёт права.|
+|GET /subscriptions/{id}, /subscriptions/user/{user_id}?product_id=1|Владелец или admin. По пользователю доступен и service, возвращается только действующая подписка.|
+|POST /create/|Старые subscription_id, user_id, amount и order_id. Последний служит ключом. Успех возвращает order_id и confirmation_url.|
+|POST /payments|user_id и tariff_id. Ответ payment_id внешней строкой, amount числом, redirect_url.|
+|POST /api/v2/orders|Тело {"tariff_id":1}. Вернётся заказ с UUID id и snapshot.|
+|POST /api/v2/orders/{id}/payments|Без тела. Возвращает внутренний числовой id, provider_payment_id, state, redirect_url.|
+|GET /api/v2/payments/{id}|Чтение локального состояния с проверкой владельца.|
+|POST /api/v2/payments/{id}/refunds|Только admin. Тело {"amount_minor":100,"reason":"customer_request"}.|
+|GET /api/v2/entitlements/{product_id}/{user_id}|Только service или admin. Доступ разрешает только 200 с active=true и совпадающими идентификаторами.|
+|POST https://HOST/webhooks/yookassa и /webhook|ЮKassa. Только notification с event и object.id. Плоский формат и опечатка отклоняются.|
+|POST https://HOST/webhooks/tbank|Т-Банк. JSON, проверка Token. 200 OK после фиксации Inbox.|
+|GET /health/live, /health/ready, /internal/metrics|Процесс, версия БД и защищённые агрегаты.|
 
-## Мой вклад
-
-TODO — описать свою роль, реализованные компоненты и принятые технические решения.
-
-[Технический обзор проекта](PROJECT_REVIEW.md)
+Для /payments и всех POST v2 обязателен Idempotency-Key (1–128 печатных ASCII без пробелов). Сохраняйте его на клиенте до первого вызова и повторяйте с теми же данными. Иначе 409 при конфликте. Для старых форм 202 означает ожидание, опрашивайте GET /api/v2/payments/{id}. Не выдавайте доступ по redirect. Непустые промокоды пока отклоняются. Ограничения см. [соседние сервисы](docs/INTEGRATIONS.md), [ADR](docs/ADR.md), [операции](docs/RUNBOOK.md), [отчёт](docs/TESTS.md), [OpenAPI](docs/openapi.json).

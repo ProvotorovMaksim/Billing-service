@@ -46,9 +46,9 @@ async def run_async_migrations() -> None:
     # Переопределяем URL из settings
     configuration = config.get_section(config.config_ini_section)
     configuration["sqlalchemy.url"] = db_url()
-    
+
     connectable = async_engine_from_config(
-        configuration, # type: ignore
+        configuration,  # type: ignore
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
     )

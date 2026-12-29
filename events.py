@@ -139,7 +139,17 @@ async def publish(producer):
         ok = await asyncio.to_thread(send, producer, row)
     except Exception:
         ok = False
-    await finish(row, ok)
+    confirmed = await finish(row, ok)
+    print(
+        json.dumps(
+            dict(
+                event_id=str(row["event_id"]),
+                aggregate_id=row["aggregate_id"],
+                published=confirmed and ok,
+            )
+        ),
+        flush=True,
+    )
     return True
 
 
@@ -148,6 +158,24 @@ async def consume(name, raw, effect, commit):
     try:
         event = json.loads(raw)
         eid = UUID(event["event_id"])
+        data = event["data"]
+        UUID(data["order_id"])
+        if (
+            type(event["schema_version"]) is not int
+            or event["correlation_id"] != data["order_id"]
+            or event["aggregate_id"] != str(data["subscription_id"])
+            or data["currency"] != "RUB"
+            or data["provider"] not in ("tbank", "yookassa")
+            or not datetime.fromisoformat(event["occurred_at"]).tzinfo
+        ):
+            raise ValueError()
+        if event["event_type"].startswith("billing.subscription."):
+            if not datetime.fromisoformat(data["ends_at"]).tzinfo or data["status"] != (
+                "EXPIRED" if event["event_type"].endswith("expired") else "ACTIVE"
+            ):
+                raise ValueError()
+        if event["event_type"] == "billing.refund.succeeded":
+            UUID(data["refund_id"])
         if (
             event["schema_version"] != 1
             or not isinstance(event["data"], dict)

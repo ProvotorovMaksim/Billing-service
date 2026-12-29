@@ -27,6 +27,12 @@ def secret(name):
 
 def validate():
     brokers()
+    if getenv("APP_ENV", "development") not in ("production", "development", "test"):
+        raise RuntimeError("Invalid environment")
+    for name in ("YOOKASSA_ENABLED", "TBANK_ENABLED"):
+        if getenv(name, "0") not in ("0", "1"):
+            raise RuntimeError("Invalid flag")
+
     if getenv("BANK_MODE", "off") not in ("off", "sandbox", "live"):
         raise RuntimeError("Invalid mode")
     if getenv("LEGACY_TOPIC", "") not in ("", "payment", "payment_success"):

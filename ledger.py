@@ -83,6 +83,14 @@ async def attempt(c, uid, key, oid, registry, scope="attempt"):
         id=o["product_id"],
     )
     require(product, 409)
+    await lock(c, f"sub:{uid}:{o['product_id']}")
+    conflict = await one(
+        c,
+        """select 1 from subscriptions where user_id=:user_id and product_id=:product_id and status='ACTIVE'
+    and (id<>:subscription_id or not verified) limit 1""",
+        **o,
+    )
+    require(not conflict)
     bank = registry(product["provider"])
     p = await one(
         c,
@@ -222,11 +230,19 @@ async def initiate(p, bank):
         return p
     try:
         result = await bank.create_payment(p)
-    except Exception:
+    except Exception as exc:
+        # Even a transport rejection can be ambiguous. Do not retry Init.
+        error = (
+            type(exc).__name__
+            if type(exc).__name__ in ("Temporary", "Review", "Rejected", "TimeoutError")
+            else "InvalidResponse"
+        )
         result = None
     async with engine.begin() as c:
         _, current = await locked(c, p)
         if not result:
+            if current["state"] == "INIT_PENDING":
+                await incident(c, "init_" + error, p["id"])
             await run(
                 c,
                 "update payments set state='UNKNOWN',next_check=now(),updated_at=now() where id=:id and state='INIT_PENDING'",
@@ -249,13 +265,16 @@ async def accept(provider, account, hook):
     async with engine.begin() as c:
         return await one(
             c,
-            """insert into webhook_inbox(provider,account,dedup_key,external_id,kind)
-    values(:p,:a,:k,:e,:t) on conflict(provider,account,dedup_key) do update set duplicates=webhook_inbox.duplicates+1 returning *""",
+            """insert into webhook_inbox(provider,account,dedup_key,external_id,kind,expected_ref,expected_amount,event)
+    values(:p,:a,:k,:e,:t,:ref,:n,:event) on conflict(provider,account,dedup_key) do update set duplicates=webhook_inbox.duplicates+1 returning *""",
             p=provider,
             a=account,
             k=digest(hook),
             e=hook["external"],
             t=hook["kind"],
+            ref=hook.get("ref"),
+            n=hook.get("amount"),
+            event=hook.get("event"),
         )
 
 
@@ -267,6 +286,11 @@ async def process(row, bank):
         return await notification(row, bank)
     fact = await bank.get_payment(row["external_id"])
     require(fact.external == row["external_id"], 422)
+    require(
+        row["expected_ref"] in (None, fact.ref)
+        and row["expected_amount"] in (None, fact.amount),
+        422,
+    )
     async with engine.begin() as c:
         hook = await one(
             c, "select * from webhook_inbox where id=:id for update", id=row["id"]

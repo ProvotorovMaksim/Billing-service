@@ -1,7 +1,7 @@
 """Only operator-selected HTTPS endpoints. No caller-supplied URLs."""
 
 import hashlib, hmac, os, re
-from typing import Protocol, TypedDict
+from typing import Protocol, TypedDict, NotRequired
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 import httpx
@@ -17,6 +17,8 @@ class Payment(TypedDict):
 
 
 class Hook(TypedDict):
+    ref: NotRequired[str]
+    amount: NotRequired[int]
     external: str
     kind: str
     event: str
@@ -274,6 +276,8 @@ class TBank(Client):
             external=identifier(d["PaymentId"]),
             kind="payment",
             event=identifier(d["Status"]),
+            ref=identifier(d["OrderId"]),
+            amount=positive(d["Amount"]),
         )
 
     async def call(self, path, **kw):

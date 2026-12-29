@@ -20,3 +20,17 @@ def test_state():
 def test_denied():
     with pytest.raises(HTTPException):
         authenticate("")
+
+
+def test_config(monkeypatch):
+    from settings import validate
+
+    monkeypatch.setenv("KAFKA_BROKER_URL", "wrong")
+    monkeypatch.setenv("KAFKA_BOOTSTRAP_SERVERS", "different")
+    with pytest.raises(RuntimeError):
+        validate()
+    monkeypatch.delenv("KAFKA_BROKER_URL")
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("BANK_MODE", "live")
+    with pytest.raises(RuntimeError):
+        validate()

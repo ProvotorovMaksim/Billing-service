@@ -149,3 +149,28 @@ async def test_refund(database):
     assert await query("select end_date<=now() as ended from subscriptions") == dict(
         ended=True
     )
+
+
+async def test_unknown_refund(database):
+    b = Bank()
+    p = await pay(b, "a")
+
+    async def timeout(p, r):
+        raise TimeoutError()
+
+    b.refund = timeout
+
+    async def reserve(key):
+        return await refunds.reserve(
+            Actor(1, "admin"),
+            key,
+            p["id"],
+            dict(reason="user", amount_minor=12345),
+            lambda _: b,
+        )
+
+    assert (await reserve("first"))["status"] == "UNKNOWN"
+    with pytest.raises(HTTPException):
+        await reserve("second")
+    assert await query("select count(*) n from refunds") == dict(n=1)
+    assert await query("select status from orders") == dict(status="PAID")

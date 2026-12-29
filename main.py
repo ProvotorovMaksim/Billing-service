@@ -1,3 +1,6 @@
+from fastapi import Depends
+from auth import authenticate
+from models import require
 import providers
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -47,7 +50,30 @@ async def ready():
     async with engine.connect() as c:
         if await one(
             c,
-            "select version_num from alembic_version where version_num='bill_cutover'",
+            "select version_num from alembic_version where version_num='bill_guards'",
         ):
             return {"status": "ready"}
     return JSONResponse({"status": "migrating"}, 503)
+
+
+@app.get("/internal/metrics")
+async def metrics(actor=Depends(authenticate)):
+    require(actor.role in ("service", "admin"), 403)
+    async with engine.connect() as c:
+        return await one(
+            c,
+            """select
+    (select count(*) from payments where state in ('PENDING','UNKNOWN','INIT_PENDING','AUTHORIZED')) pending,
+    (select extract(epoch from now()-min(created_at)) from payments where state in ('PENDING','UNKNOWN','INIT_PENDING','AUTHORIZED')) pending_seconds,
+    (select extract(epoch from now()-min(created_at)) from payments where state='UNKNOWN') unknown_seconds,
+    (select count(*) from incidents) discrepancies,
+    (select count(*) from webhook_inbox where status='NEW') inbox_backlog,
+    (select count(*) from webhook_inbox where last_error is not null) verification_errors,
+    (select coalesce(sum(duplicates),0) from webhook_inbox) duplicates,
+    (select count(*) from outbox_events where published_at is null) backlog,
+    (select extract(epoch from now()-min(created_at)) from outbox_events where published_at is null) oldest_seconds,
+    (select coalesce(sum(greatest(0,attempts-1)),0) from outbox_events) retries,
+    (select extract(epoch from max(published_at-created_at)) from outbox_events) max_delivery_seconds,
+    (select count(*) from refunds where status in ('FAILED','UNKNOWN')) refund_issues,
+    (select count(*) from subscriptions where status='ACTIVE' and (not verified or end_date<=now() or end_date is null)) drift""",
+        )

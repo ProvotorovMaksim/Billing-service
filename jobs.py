@@ -67,7 +67,20 @@ async def check(table, registry):
             )
             async with engine.begin() as c:
                 await apply(c, r, fact)
-    except Exception:
+    except Exception as exc:
+        import json
+
+        print(
+            json.dumps(
+                dict(
+                    queue=table,
+                    resource=str(r["id"]),
+                    attempt=r[count],
+                    error=type(exc).__name__,
+                )
+            ),
+            flush=True,
+        )
         async with engine.begin() as c:
             if table == "webhook_inbox":
                 await run(

@@ -1,0 +1,13 @@
+{
+  "event_id":"8592daca-ee36-406b-8ee8-115923b69b0e",
+  "event_type":"billing.subscription.activated",
+  "schema_version":1,
+  "occurred_at":"2026-01-01T00:00:00+00:00",
+  "aggregate_id":"7",
+  "correlation_id":"d8f78e00-8951-4de0-9ac8-a87466ac8de3",
+  "data":{
+    "payment_id":8,"order_id":"d8f78e00-8951-4de0-9ac8-a87466ac8de3","user_id":9,
+    "subscription_id":7,"product_id":1,"amount_minor":12345,"currency":"RUB",
+    "provider":"yookassa","status":"ACTIVE","ends_at":"2026-01-31T00:00:00+00:00"
+  }
+}
