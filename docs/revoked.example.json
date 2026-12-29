@@ -1,0 +1,21 @@
+{
+  "event_id": "f0db06fa-bb54-4644-9cb1-c27e813588bf",
+  "event_type": "billing.subscription.revoked",
+  "schema_version": 1,
+  "occurred_at": "2026-01-03T00:00:00+00:00",
+  "aggregate_id": "7",
+  "correlation_id": "d8f78e00-8951-4de0-9ac8-a87466ac8de3",
+  "data": {
+    "payment_id": 8,
+    "order_id": "d8f78e00-8951-4de0-9ac8-a87466ac8de3",
+    "user_id": 9,
+    "subscription_id": 7,
+    "product_id": 1,
+    "amount_minor": 12345,
+    "currency": "RUB",
+    "provider": "yookassa",
+    "status": "CANCELLED",
+    "ends_at": "2026-01-03T00:00:00+00:00"
+  },
+  "aggregate_version": 2
+}

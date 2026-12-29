@@ -1,37 +1,162 @@
 {
-  "$schema":"https://json-schema.org/draft/2020-12/schema",
-  "title":"billing.events.v1",
-  "type":"object",
-  "required":["event_id","event_type","schema_version","occurred_at","aggregate_id","correlation_id","data"],
-  "properties":{
-    "event_id":{"type":"string","format":"uuid"},
-    "event_type":{"enum":["billing.payment.succeeded","billing.payment.failed","billing.subscription.activated","billing.subscription.renewed","billing.subscription.expired","billing.refund.succeeded"]},
-    "schema_version":{"const":1},
-    "occurred_at":{"type":"string","format":"date-time"},
-    "aggregate_id":{"type":"string","pattern":"^[1-9][0-9]*$"},
-    "correlation_id":{"type":"string","format":"uuid"},
-    "data":{
-      "type":"object",
-      "required":["payment_id","user_id","order_id","subscription_id","product_id","provider","amount_minor","currency"],
-      "properties":{
-        "payment_id":{"$ref":"#/$defs/positive"},
-        "user_id":{"$ref":"#/$defs/positive"},
-        "product_id":{"$ref":"#/$defs/positive"},
-        "subscription_id":{"$ref":"#/$defs/positive"},
-        "order_id":{"type":"string","format":"uuid"},
-        "provider":{"enum":["tbank","yookassa"]},
-        "amount_minor":{"$ref":"#/$defs/positive"},
-        "currency":{"const":"RUB"},
-        "refund_id":{"type":"string","format":"uuid"},
-        "full":{"type":"boolean"},
-        "status":{"enum":["EXPIRED","ACTIVE"]},
-        "ends_at":{"type":"string","format":"date-time"}
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "billing.events.v1",
+  "type": "object",
+  "required": [
+    "event_id",
+    "event_type",
+    "schema_version",
+    "occurred_at",
+    "aggregate_id",
+    "correlation_id",
+    "data"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "event_type": {
+      "enum": [
+        "billing.payment.succeeded",
+        "billing.payment.failed",
+        "billing.subscription.activated",
+        "billing.subscription.renewed",
+        "billing.subscription.expired",
+        "billing.refund.succeeded",
+        "billing.subscription.adjusted",
+        "billing.subscription.revoked"
+      ]
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "aggregate_id": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*$"
+    },
+    "correlation_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "payment_id",
+        "user_id",
+        "order_id",
+        "subscription_id",
+        "product_id",
+        "provider",
+        "amount_minor",
+        "currency"
+      ],
+      "properties": {
+        "payment_id": {
+          "$ref": "#/$defs/positive"
+        },
+        "user_id": {
+          "$ref": "#/$defs/positive"
+        },
+        "product_id": {
+          "$ref": "#/$defs/positive"
+        },
+        "subscription_id": {
+          "$ref": "#/$defs/positive"
+        },
+        "order_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "provider": {
+          "enum": [
+            "tbank",
+            "yookassa"
+          ]
+        },
+        "amount_minor": {
+          "$ref": "#/$defs/positive"
+        },
+        "currency": {
+          "const": "RUB"
+        },
+        "refund_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "full": {
+          "type": "boolean"
+        },
+        "status": {
+          "enum": [
+            "EXPIRED",
+            "ACTIVE",
+            "CANCELLED"
+          ]
+        },
+        "ends_at": {
+          "type": "string",
+          "format": "date-time"
+        }
       }
+    },
+    "aggregate_version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Subscription updates only. Old events without this field trigger repair."
     }
   },
-  "$defs":{"positive":{"type":"integer","minimum":1}},
-  "allOf":[
-    {"if":{"properties":{"event_type":{"pattern":"^billing[.]subscription[.]"}}},"then":{"properties":{"data":{"required":["status","ends_at"]}}}},
-    {"if":{"properties":{"event_type":{"const":"billing.refund.succeeded"}}},"then":{"properties":{"data":{"required":["refund_id","full"]}}}}
+  "$defs": {
+    "positive": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "pattern": "^billing[.]subscription[.]"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "required": [
+              "status",
+              "ends_at"
+            ]
+          }
+        },
+        "required": [
+          "aggregate_version"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event_type": {
+            "const": "billing.refund.succeeded"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "required": [
+              "refund_id",
+              "full"
+            ]
+          }
+        }
+      }
+    }
   ]
 }
