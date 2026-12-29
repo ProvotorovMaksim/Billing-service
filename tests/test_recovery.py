@@ -1,7 +1,6 @@
 import asyncio
 import pytest
 import ledger, jobs, providers
-from tests.test_contract import web
 from tests.test_reliability import Bank, query, counts
 from pydantic import SecretStr
 

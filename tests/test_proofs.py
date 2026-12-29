@@ -124,3 +124,57 @@ async def test_manual(database, monkeypatch):
     assert await query(
         "select count(*) n from outbox_events where event_type='billing.refund.succeeded'"
     ) == dict(n=1)
+
+
+async def test_ambiguous(database):
+    b = Lost()
+    await give(b, await pay(b, "a"))
+
+    async def unknown(id):
+        return Return(id, "1", 12345, "SUCCEEDED")
+
+    b.get_refund = unknown
+    await ledger.process(
+        await ledger.accept(
+            "yookassa", "test", dict(kind="refund", external="outside")
+        ),
+        b,
+    )
+    assert await query("select status from refunds") == dict(status="UNKNOWN")
+    assert await query("select refund_review from payments") == dict(refund_review=True)
+    assert await query("select status from webhook_inbox") == dict(status="NEW")
+    assert await query(
+        "select count(*) n from outbox_events where event_type='billing.refund.succeeded'"
+    ) == dict(n=0)
+
+
+async def test_tbank_alert(database):
+    await query("update products set provider='tbank' returning id")
+    b = Lost()
+    p = await pay(b, "a")
+
+    async def state(method, PaymentId):
+        assert method == "GetState"
+        return dict(
+            PaymentId=PaymentId,
+            OrderId=p["merchant_order_ref"],
+            Status="PARTIAL_REFUNDED",
+        )
+
+    b.call = state
+    row = await ledger.accept(
+        "tbank",
+        "test",
+        dict(
+            kind="payment",
+            external="1",
+            ref=p["merchant_order_ref"],
+            event="PARTIAL_REFUNDED",
+        ),
+    )
+    await ledger.process(row, b)
+    assert await query("select refund_review from payments") == dict(refund_review=True)
+    with pytest.raises(HTTPException):
+        await give(b, p)
+    assert b.calls_refund == 0
+    assert await query("select count(*) n from refunds") == dict(n=0)

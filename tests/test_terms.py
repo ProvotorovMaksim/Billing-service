@@ -99,3 +99,23 @@ async def test_conflict(database):
     await give(b, p)
     assert await query("select status from orders") == dict(status="REFUNDED")
     assert await query("select count(*) n from outbox_events") == dict(n=2)
+
+
+async def test_double_return(database):
+    a, b = Refunder(), Refunder()
+    o = await order()
+    p = await start(a, o)
+    a.fact.state = "CANCELLED"
+    async with engine.begin() as c:
+        await ledger.apply(c, p, a.fact)
+    q = await start(b, o, "new")
+    a.fact.state = "SUCCEEDED"
+    for attempt, bank in [(q, b), (p, a)]:
+        async with engine.begin() as c:
+            await ledger.apply(c, attempt, bank.fact)
+    await give(a, p)
+    assert await query("select status from orders") == dict(status="PAID")
+    assert await query("select status from subscriptions") == dict(status="ACTIVE")
+    await give(b, q, "second")
+    assert await query("select status from orders") == dict(status="REFUNDED")
+    assert await query("select status from subscriptions") == dict(status="CANCELLED")

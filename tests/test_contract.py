@@ -1,22 +1,9 @@
-import httpx, pytest
 from main import app
 from auth import authenticate
 from providers import banks, Yoo, TBank, token
 from models import Actor
 from pydantic import SecretStr
 from tests.test_reliability import query, counts, Bank
-
-
-@pytest.fixture
-async def web(database, monkeypatch):
-    monkeypatch.setitem(
-        app.dependency_overrides, authenticate, lambda: Actor(2, "user")
-    )
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app, client=("185.71.76.1", 1234)),
-        base_url="http://test",
-    ) as h:
-        yield h
 
 
 async def test_shims(web, monkeypatch):

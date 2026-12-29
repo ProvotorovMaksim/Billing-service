@@ -20,3 +20,20 @@ async def database():
         )
     yield
     await engine.dispose()
+
+
+@pytest.fixture
+async def web(database, monkeypatch):
+    import httpx
+    from main import app
+    from auth import authenticate
+    from models import Actor
+
+    monkeypatch.setitem(
+        app.dependency_overrides, authenticate, lambda: Actor(2, "user")
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("185.71.76.1", 1234)),
+        base_url="http://test",
+    ) as h:
+        yield h

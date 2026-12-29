@@ -1,4 +1,3 @@
-from tests.test_contract import web
 from tests.test_reliability import query, pay, Bank
 from models import Actor
 from main import app
