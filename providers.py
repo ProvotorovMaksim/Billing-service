@@ -49,6 +49,7 @@ class Return:
     payment: str
     amount: int
     state: str
+    local: str | None = None
 
 
 class PaymentProvider(Protocol):
@@ -243,6 +244,7 @@ class Yoo(Client):
             {"succeeded": "SUCCEEDED", "pending": "PENDING", "canceled": "FAILED"}[
                 d["status"]
             ],
+            (d.get("metadata") or {}).get("billing_refund"),
         )
 
     async def refund(self, p, r):
@@ -250,10 +252,32 @@ class Yoo(Client):
             await self.call(
                 "refunds",
                 r["id"],
+                metadata={"billing_refund": str(r["id"])},
                 payment_id=p["provider_payment_id"],
                 amount=dict(value=rub(r["amount_minor"]), currency="RUB"),
             )
         )
+
+    async def recover_refund(self, p, r):
+        data = await self.request(
+            "GET",
+            "refunds",
+            params={"created_at.gte": r["created_at"].isoformat(), "limit": 100},
+            auth=(self.account, self.password.get_secret_value()),
+        )
+        matches = [
+            item
+            for item in data["items"]
+            if (item.get("metadata") or {}).get("billing_refund") == str(r["id"])
+            and item["payment_id"] == p["provider_payment_id"]
+        ]
+        if len(matches) != 1 or data.get("next_cursor"):
+            raise Review()
+        ref = identifier(matches[0]["id"])
+        fact = await self.get_refund(ref)
+        if fact.external != ref or fact.local != str(r["id"]):
+            raise Review()
+        return fact
 
     async def get_refund(self, id):
         return self.returned(await self.call("refunds/" + identifier(id)))
@@ -386,6 +410,16 @@ class TBank(Client):
         return Return(
             str(r["id"]), p["provider_payment_id"], r["amount_minor"], "SUCCEEDED"
         )
+
+    async def recover_refund(self, p, r):
+        # GetState is payment-level evidence only, never proof of this Cancel.
+        d = await self.call("GetState", PaymentId=identifier(p["provider_payment_id"]))
+        require(
+            identifier(d["PaymentId"]) == p["provider_payment_id"]
+            and d["OrderId"] == p["merchant_order_ref"],
+            422,
+        )
+        raise Review(identifier(d["Status"]))
 
     async def get_refund(self, id):
         raise Review()

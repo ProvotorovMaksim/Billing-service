@@ -5,7 +5,7 @@ from fastapi.responses import PlainTextResponse, JSONResponse
 from auth import authenticate, check_key
 from db_provider import engine, one
 from models import Actor, require
-from schemas import Checkout, PaymentRequest, Order, Refund
+from schemas import Statement, Checkout, PaymentRequest, Order, Refund
 from providers import registry
 import ledger, refunds
 
@@ -162,3 +162,14 @@ async def yoo(request: Request):
 @router.post("/webhooks/tbank")
 async def tbank(request: Request):
     return await hook(request, "tbank")
+
+
+@router.post("/api/v2/payments/{id}/refunds/reconcile")
+async def reconcile_statement(
+    id: int,
+    data: Statement,
+    actor: Actor = Depends(authenticate),
+    k: str = Depends(key),
+):
+    r = await refunds.attest(actor, k, id, data.model_dump())
+    return {key: r[key] for key in ("id", "payment_id", "amount_minor", "status")}

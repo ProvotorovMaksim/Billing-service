@@ -298,6 +298,10 @@ async def process(row, bank):
         from refunds import notification
 
         return await notification(row, bank)
+    if row["provider"] == "tbank" and row["event"] in ("PARTIAL_REFUNDED", "REFUNDED"):
+        from refunds import bank_alert
+
+        return await bank_alert(row, bank)
     fact = await bank.get_payment(row["external_id"])
     require(fact.external == row["external_id"], 422)
     require(

@@ -54,3 +54,16 @@ class PaymentRequest(Strict):
 class Refund(Strict):
     amount_minor: int = Field(strict=True, gt=0, le=9999999999)
     reason: str = Field(pattern=r"^[a-z_]{2,40}$")
+
+
+from uuid import UUID
+from typing import Literal
+
+
+class Statement(Refund):
+    refund_id: UUID | None
+    operation: str = Field(pattern=r"^[A-Za-z0-9_-]{1,100}$")
+    payment_ref: str = Field(pattern=r"^[A-Za-z0-9_-]{1,100}$")
+    evidence_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    outcome: Literal["SUCCEEDED", "FAILED"]
+    confirmed: bool = Field(strict=True)
