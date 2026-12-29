@@ -107,7 +107,10 @@ async def test_switch(database):
     for attempt, bank in [(q, b), (p, a)]:
         async with engine.begin() as c:
             await ledger.apply(c, attempt, bank.fact)
-    assert await counts() == dict(o=1, p=2, a=1, e=3)
+    assert await counts() == dict(o=1, p=2, a=1, e=4)
+    assert await query(
+        "select count(distinct payload->'data'->>'payment_id') n from outbox_events where event_type='billing.payment.succeeded'"
+    ) == dict(n=2)
     assert await query("select kind from incidents") == dict(kind="double_payment")
     assert await query(
         "select count(*) n from payments where state='SUCCEEDED'"

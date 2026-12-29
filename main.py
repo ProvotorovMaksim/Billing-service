@@ -50,7 +50,7 @@ async def ready():
     async with engine.connect() as c:
         if await one(
             c,
-            "select version_num from alembic_version where version_num='bill_versions'",
+            "select version_num from alembic_version where version_num='bill_finance'",
         ):
             return {"status": "ready"}
     return JSONResponse({"status": "migrating"}, 503)

@@ -138,7 +138,9 @@ async def grant(c, o, p):
         c, "select payment_id from applied_entitlements where order_id=:i", i=o["id"]
     )
     if existing or o["status"] in ("PAID", "REFUNDED", "PARTIAL", "REFUND_PENDING"):
+        await emit(c, "payment.succeeded", o, p, duplicate_order=True)
         await incident(c, "double_payment", p["id"])
+        await financial_status(c, o)
         return
     await run(
         c, "update orders set status='PAID',updated_at=now() where id=:id", id=o["id"]
@@ -159,11 +161,12 @@ async def grant(c, o, p):
     end = (s["end_date"] if renew else now) + timedelta(days=o["period_days"])
     await run(
         c,
-        """insert into applied_entitlements(payment_id,order_id,subscription_id,through_at) values(:p,:o,:s,:e)""",
+        """insert into applied_entitlements(payment_id,order_id,subscription_id,through_at,effective_start,effective_end) values(:p,:o,:s,:e,:begin,:e)""",
         p=p["id"],
         o=o["id"],
         s=s["id"],
         e=end,
+        begin=s["end_date"] if renew else now,
     )
     await run(
         c,
@@ -322,3 +325,20 @@ async def process(row, bank):
             "update webhook_inbox set status='DONE',processed_at=now(),next_check=null where id=:i",
             i=row["id"],
         )
+
+
+async def financial_status(c, o):
+    totals = await one(
+        c,
+        """select sum(p.amount_minor) paid,coalesce(sum((select sum(amount_minor) from refunds where payment_id=p.id and status='SUCCEEDED')),0) refunded from payments p where order_id=:id and state='SUCCEEDED'""",
+        id=o["id"],
+    )
+    paid, returned = totals["paid"], totals["refunded"]
+    net = paid - returned
+    state = "REFUNDED" if not net else "PARTIAL" if net < o["amount_minor"] else "PAID"
+    await run(
+        c,
+        "update orders set status=:state,updated_at=now() where id=:id",
+        state=state,
+        id=o["id"],
+    )

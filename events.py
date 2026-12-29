@@ -59,7 +59,7 @@ async def emit(c, kind, order, payment, **extra):
 
     await append(eid, "billing.events.v1", envelope)
     topic = os.getenv("LEGACY_TOPIC")
-    if topic and kind == "payment.succeeded":
+    if topic and kind == "payment.succeeded" and not extra.get("duplicate_order"):
         legacy_id = uuid4()
         await append(
             legacy_id,

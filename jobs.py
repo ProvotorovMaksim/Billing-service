@@ -17,7 +17,7 @@ async def expire():
         r = await one(
             c,
             """select o.*,p.id as pid,p.provider from applied_entitlements a join orders o on o.id=a.order_id
-    join payments p on p.id=a.payment_id where a.subscription_id=:id order by a.through_at desc limit 1""",
+    join payments p on p.id=a.payment_id where a.subscription_id=:id and a.revoked_at is null order by a.effective_end desc limit 1""",
             id=s["id"],
         )
         if r:

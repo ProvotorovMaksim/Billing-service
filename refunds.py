@@ -2,7 +2,7 @@
 
 from uuid import uuid4
 from db_provider import engine, one, run
-from ledger import replay, remember, locked, incident
+from ledger import financial_status, replay, remember, locked, incident
 from events import emit
 from models import require
 
@@ -29,6 +29,7 @@ async def reserve(actor, key, id, data, registry):
         if old:
             return await one(c, "select * from refunds where id=:id", id=old)
         o, p = await payment(c, id)
+        require(not p["refund_review"])
         bank = registry(p["provider"])
         require(bank.account == p["provider_account_id"])
         b = await balance(c, p)
@@ -103,35 +104,9 @@ async def finalize(r, fact, hook=None):
             amount_minor=r["amount_minor"],
             full=full,
         )
-        if applied:
-            await run(
-                c,
-                "update orders set status=:s,updated_at=now() where id=:id",
-                s="REFUNDED" if full else "PARTIAL",
-                id=o["id"],
-            )
-            if full:
-                s = await one(
-                    c,
-                    "select * from subscriptions where id=:id for update",
-                    id=o["subscription_id"],
-                )
-                if s["end_date"] == applied["through_at"] and s["status"] == "ACTIVE":
-                    prev = await one(
-                        c,
-                        """select max(a.through_at) as e from applied_entitlements a join orders o on a.order_id=o.id
-                    where a.subscription_id=:id and o.status in ('PAID','PARTIAL') and a.through_at<:e""",
-                        id=s["id"],
-                        e=s["end_date"],
-                    )
-                    await run(
-                        c,
-                        """update subscriptions set end_date=greatest(now(),coalesce(:prior,now())),updated_at=now() where id=:id""",
-                        prior=prev["e"],
-                        id=s["id"],
-                    )
-                elif s["status"] == "ACTIVE":
-                    await incident(c, "refund_prior_term", r["id"])
+        await financial_status(c, o)
+        if applied and full:
+            await adjust(c, o, p)
         return result
 
 
@@ -155,3 +130,89 @@ async def notification(row, bank):
         )
     require(r, 404)
     await finalize(r, fact, row)
+
+
+async def adjust(c, o, p):
+    """Lock first, then compute the unconsumed part of this grant only."""
+    s = await one(
+        c,
+        "select * from subscriptions where id=:id for update",
+        id=o["subscription_id"],
+    )
+    now = (await one(c, "select clock_timestamp() stamp"))["stamp"]
+    periods = (
+        (
+            await run(
+                c,
+                """select * from applied_entitlements where subscription_id=:sid and revoked_at is null order by effective_start,payment_id for update""",
+                sid=s["id"],
+            )
+        )
+        .mappings()
+        .all()
+    )
+    target = next((x for x in periods if x["payment_id"] == p["id"]), None)
+    if (
+        not target
+        or any(
+            not x["effective_start"]
+            or not x["effective_end"]
+            or x["effective_end"] <= x["effective_start"]
+            for x in periods
+        )
+        or any(
+            x["effective_end"] > y["effective_start"]
+            for x, y in zip(periods, periods[1:])
+        )
+        or (s["status"] == "ACTIVE" and s["end_date"] != periods[-1]["effective_end"])
+    ):
+        await incident(c, "entitlement_review", p["id"])
+        await run(
+            c,
+            "update subscriptions set verified=false,updated_at=now() where id=:id",
+            id=s["id"],
+        )
+        await emit(
+            c,
+            "subscription.revoked",
+            o,
+            p,
+            status="CANCELLED",
+            ends_at=now.isoformat(),
+            review=True,
+        )
+        return
+    await run(
+        c,
+        "update applied_entitlements set revoked_at=:now where payment_id=:pid",
+        now=now,
+        pid=p["id"],
+    )
+    if target["effective_end"] <= now or s["status"] != "ACTIVE":
+        return
+    cut = target["effective_end"] - max(now, target["effective_start"])
+    end = s["end_date"] - cut
+    await run(
+        c,
+        """update applied_entitlements set effective_start=effective_start-CAST(:cut AS interval),effective_end=effective_end-CAST(:cut AS interval)
+ where subscription_id=:sid and revoked_at is null and effective_start>=:boundary""",
+        cut=cut,
+        sid=s["id"],
+        boundary=target["effective_end"],
+    )
+    status = "ACTIVE" if end > now else "CANCELLED"
+    await run(
+        c,
+        "update subscriptions set end_date=:end,status=cast(:status as subscriptionstatus),updated_at=now() where id=:id",
+        end=end,
+        status=status,
+        id=s["id"],
+    )
+    await emit(
+        c,
+        "subscription.adjusted" if status == "ACTIVE" else "subscription.revoked",
+        o,
+        p,
+        status=status,
+        ends_at=end.isoformat(),
+    )

@@ -11,7 +11,7 @@ async def database():
     async with engine.begin() as c:
         await run(
             c,
-            "TRUNCATE products,api_keys,webhook_inbox,outbox_events,incidents,consumer_inbox,quarantine RESTART IDENTITY CASCADE",
+            "TRUNCATE products,subscription_cursor,api_keys,webhook_inbox,outbox_events,incidents,consumer_inbox,quarantine RESTART IDENTITY CASCADE",
         )
         await run(c, "insert into products(code,name) values('legacy','Legacy')")
         await run(
