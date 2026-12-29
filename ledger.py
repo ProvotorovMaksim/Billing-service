@@ -193,6 +193,17 @@ async def apply(c, p, fact):
         and p["provider_payment_id"] in (None, fact.external),
         422,
     )
+    if (
+        fact.state == "PENDING"
+        and p["state"] in ("INIT_PENDING", "PENDING", "UNKNOWN")
+        and getattr(fact, "url", None)
+    ):
+        await run(
+            c,
+            "update payments set redirect_url=:url where id=:id",
+            id=p["id"],
+            url=fact.url,
+        )
     if not transition(p["state"], fact.state):
         return
     p = await one(

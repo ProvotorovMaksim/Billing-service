@@ -17,18 +17,36 @@ def key(idempotency_key: str = Header(default="")):
 
 
 def view(p):
+    state = p["state"]
+    if state == "SUCCEEDED":
+        action = "paid"
+    elif state in ("FAILED", "CANCELLED"):
+        action = "retry_order"
+    elif state == "LEGACY" or p["next_check"] is None:
+        action = "contact_support"
+    elif state == "PENDING" and p["redirect_url"]:
+        action = "continue_payment"
+    elif state == "PENDING":
+        action = "await_bank_closure"
+    elif state == "AUTHORIZED":
+        action = "await_capture"
+    else:
+        action = "reconciling"
     return {
-        k: p[k]
-        for k in (
-            "id",
-            "order_id",
-            "provider",
-            "provider_payment_id",
-            "state",
-            "amount_minor",
-            "currency",
-            "redirect_url",
-        )
+        "next_action": action,
+        "redirect_url": p["redirect_url"] if action == "continue_payment" else None,
+        **{
+            k: p[k]
+            for k in (
+                "id",
+                "order_id",
+                "provider",
+                "provider_payment_id",
+                "state",
+                "amount_minor",
+                "currency",
+            )
+        },
     }
 
 
@@ -73,10 +91,12 @@ async def legacy(data, actor, k, scope):
             c, actor.id, k, o["id"], registry, scope + "-attempt"
         )
     p = await ledger.initiate(p, b)
-    if not p["redirect_url"] or not p["provider_payment_id"]:
-        return JSONResponse(
-            {"id": p["id"], "state": p["state"]}, 202, headers={"Retry-After": "5"}
-        )
+    result = view(p)
+    if result["next_action"] not in ("continue_payment", "reconciling"):
+        return result
+    if result["next_action"] == "reconciling":
+        result["order_id"] = str(result["order_id"])
+        return JSONResponse(result, 202, headers={"Retry-After": "5"})
     if scope == "create":
         return dict(order_id=data.order_id, confirmation_url=p["redirect_url"])
     return dict(

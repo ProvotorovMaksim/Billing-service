@@ -5,6 +5,7 @@ from typing import Protocol, TypedDict, NotRequired
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 import httpx
+from fastapi import HTTPException
 from models import require, rub, minor
 from settings import secret
 
@@ -39,6 +40,7 @@ class Fact:
     currency: str
     state: str
     raw: str
+    url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -145,6 +147,19 @@ class Yoo(Client):
             event=event,
         )
 
+    @staticmethod
+    def resume_url(d):
+        confirmation = d.get("confirmation") or {}
+        if isinstance(confirmation, dict) and confirmation.get("type") == "redirect":
+            try:
+                return https(
+                    confirmation.get("confirmation_url", ""),
+                    {"yookassa.ru", "yoomoney.ru"},
+                )
+            except (ValueError, TypeError, HTTPException):
+                return None
+        return None
+
     def normalize(self, d):
         require(
             d["test"] is self.test and d["recipient"]["account_id"] == self.account, 422
@@ -165,6 +180,7 @@ class Yoo(Client):
             d["amount"]["currency"],
             states[raw],
             raw,
+            self.resume_url(d) if raw == "pending" else None,
         )
 
     async def create_payment(self, p):
