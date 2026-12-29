@@ -1,4 +1,4 @@
-import os, time, jwt, httpx
+import time, jwt, httpx
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives import serialization
 from main import app

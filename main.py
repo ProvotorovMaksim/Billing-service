@@ -1,19 +1,20 @@
+import providers
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from contextlib import asynccontextmanager
 from db_provider import engine, one
-from settings import validate
 import tariffs, subscriptions, payments
 
 
 @asynccontextmanager
 async def lifespan(app):
-    validate()
+    http = providers.configure()
     try:
         yield
     finally:
+        await providers.close(http)
         await engine.dispose()
 
 

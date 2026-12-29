@@ -1,5 +1,4 @@
 from os import getenv
-from urllib.parse import urlsplit
 from pydantic import SecretStr
 
 

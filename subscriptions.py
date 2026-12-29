@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends
 from auth import authenticate
-from db_provider import engine, one, lock, run
+from db_provider import engine, one, lock
 from models import Actor, require
 from schemas import Subscription
 

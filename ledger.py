@@ -70,8 +70,8 @@ async def order_in(c, uid, key, data, scope="order"):
     return order
 
 
-async def attempt(c, uid, key, oid, registry):
-    old, args = await replay(c, uid, "attempt", key, {"id": str(oid)})
+async def attempt(c, uid, key, oid, registry, scope="attempt"):
+    old, args = await replay(c, uid, scope, key, {"id": str(oid)})
     if old:
         return await one(c, "select * from payments where id=:id", id=int(old)), None
     o = await one(c, "select * from orders where id=:id for update", id=oid)

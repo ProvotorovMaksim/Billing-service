@@ -1,0 +1,15 @@
+# Границы изменений
+Только чтение соседних сервисов. Перед включением нужны отдельные PR и сквозной стенд.
+
+|Получатель|Изменение и проверка|
+|---|---|
+|E-commerce-vpn 036d792 routers/api.py 114–131,144,177–205, services.py 28–42, schemas.py 19–35|Передавать Bearer и устойчивый Idempotency-Key от начала checkout. На 202 опрашивать внутренний id, блокировать новый платёж. GET /tariffs и /tariffs/ дают id и tariff_id, price, currency, period_days. Заполнить duration_months, features и max_devices вручную до включения строгих схем. Для профиля и перед каждым созданием устройства проверять GET /api/v2/entitlements/{product_id}/{user_id} от service. На 404/таймаут отказать, тестировать просрочку и чужой sub.|
+|API-Gateway-service f1f15b9 main.py 33,157–158 settings.py|Явная карта /api/billing → Billing, убрать startswith обход, удалять X-User-Id, прокидывать JWT. Открыть только точные webhook POST и GET каталога, ограничить тело, частоту и IP за доверенным proxy. Закрыть metrics и service routes извне.|
+|Registration-backend-service 5b9522f my_token.py 8,14 main.py|Нужен RS256 вместо shared secret, sub строкой с положительным ID, exp, iss, aud billing, роль от сервера. Проверить ротацию, чужую аудиторию, срок. Сервисное получение email только по разрешению.|
+|notification-service 5162b5a kafka_consumer.py 19,89 и saas_monorepo/notification-service/kafka_consumer.py 21,35–39|Слушают payment_success, ожидают email. Старый Billing писал payment. Новый LEGACY_TOPIC выбирает один маршрут или выключен. Projection содержит event_id UUID, payment_id внешняя строка, user_id и subscription_id числа. До перехода реализовать identity lookup. Проверить двойную доставку, удалить секреты и ротировать.|
+|Docs-service 1836318 kafka_consumer.py|Изолировать topics docs.request и docs.result. Документы и фискальный чек разделить. Проверить, что результат не запускает повторную генерацию.|
+|VPN-provider-service main.py 28–29,58–59|Защитить POST /users и DELETE /users/{username}, перепроверять entitlement перед выдачей и отзывом, при таймауте сверять operation_id и фактическое состояние. Проверить перестановку activate/expire.|
+|saas_monorepo compose.yml|Зафиксировать SHA ./Billing-service, postgres_billing/payments, порт 8008, выполнить отдельную миграцию перед API и workers. Проверить рестарт и отставание потребителей.|
+|Personal AI Cloud apps/runtime.yaml|Отдельный этап. Rootless, loopback, drop capabilities, health, внешнее хранение секретов, backup и восстановление.|
+
+Для каждого consumer остановить старую группу, зафиксировать offsets по partition, устранить незавершённые эффекты. Перейти на ручной commit по порядку каждой partition после транзакции events.consume, при ошибке повторять тот же offset. В effect писать только локальную команду с уникальным operation_id (event_id + назначение). Исполнитель сверяет результат внешнего вызова, использует тот же ключ. Без поддержки получателя неопределённые операции разбираются вручную. Не включать два пути для одного эффекта. Для отката остановить нового consumer и сверить последний устойчивый offset и ledger до возврата старого.
