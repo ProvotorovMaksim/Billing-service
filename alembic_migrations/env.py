@@ -5,8 +5,8 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 from sqlalchemy import pool
 from alembic import context
 
-from models import Base
-from settings import settings
+
+from settings import db_url
 
 # Alembic Config object
 config = context.config
@@ -16,12 +16,12 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 # Метаданные моделей для autogenerate
-target_metadata = Base.metadata
+target_metadata = None
 
 
 def run_migrations_offline() -> None:
     """Run migrations in 'offline' mode."""
-    url = settings.DATABASE_URL
+    url = db_url()
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -45,7 +45,7 @@ async def run_async_migrations() -> None:
     """Run migrations in 'online' mode с асинхронным движком."""
     # Переопределяем URL из settings
     configuration = config.get_section(config.config_ini_section)
-    configuration["sqlalchemy.url"] = settings.DATABASE_URL # type: ignore
+    configuration["sqlalchemy.url"] = db_url()
     
     connectable = async_engine_from_config(
         configuration, # type: ignore

@@ -1,55 +1,60 @@
-from sqlalchemy import Integer, String, Float, DateTime, ForeignKey, Enum as SQLEnum
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+"""Domain boundary. PostgreSQL schema lives in immutable SQL migrations."""
+
+from decimal import Decimal
+from dataclasses import dataclass
 from datetime import datetime
-import enum
+import hashlib, json
+from fastapi import HTTPException
 
-class Base(DeclarativeBase):
-    pass
 
-class SubscriptionStatus(str, enum.Enum):
-    ACTIVE = "active"
-    EXPIRED = "expired"
-    CANCELLED = "cancelled"
-    PENDING = "pending"
+def require(condition, status=409):
+    if not condition:
+        raise HTTPException(status, "Request rejected")
 
-class PaymentStatus(str, enum.Enum):
-    PENDING = "pending"
-    SUCCEEDED = "succeeded"
-    CANCELLED = "cancelled"
 
-class Tariff(Base):
-    __tablename__ = "tariffs"
-    
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    name: Mapped[str] = mapped_column(String, unique=True, index=True)
-    price: Mapped[float] = mapped_column(Float)
-    period_days: Mapped[int] = mapped_column(Integer)
-    description: Mapped[str] = mapped_column(String)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+def minor(value):
+    d = Decimal(str(value))
+    if (
+        not d.is_finite()
+        or not Decimal("0.01") <= d <= Decimal("99999999.99")
+        or d.as_tuple().exponent < -2
+    ):
+        raise ValueError("Invalid RUB amount")
+    return int(d * 100)
 
-class Subscription(Base):
-    __tablename__ = "subscriptions"
-    
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    user_id: Mapped[int] = mapped_column(Integer, index=True)
-    tariff_id: Mapped[int] = mapped_column(Integer, ForeignKey("tariffs.id"))
-    status: Mapped[SubscriptionStatus] = mapped_column(SQLEnum(SubscriptionStatus), default=SubscriptionStatus.ACTIVE)
-    start_date: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    end_date: Mapped[datetime] = mapped_column(DateTime, nullable=True)
-    
-    tariff = relationship("Tariff")
-    payments = relationship("Payment", back_populates="subscription")
 
-class Payment(Base):
-    __tablename__ = "payments"
-    
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    subscription_id: Mapped[int] = mapped_column(Integer, ForeignKey("subscriptions.id"))
-    user_id: Mapped[int] = mapped_column(Integer, index=True)
-    amount: Mapped[float] = mapped_column(Float)
-    status: Mapped[PaymentStatus] = mapped_column(SQLEnum(PaymentStatus), default=PaymentStatus.PENDING)
-    yookassa_payment_id: Mapped[str] = mapped_column(String, unique=True, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    paid_at: Mapped[datetime] = mapped_column(DateTime, nullable=True)
-    
-    subscription = relationship("Subscription", back_populates="payments")
+def rub(n):
+    return format(Decimal(n) / 100, ".2f")
+
+
+def digest(data):
+    return hashlib.sha256(
+        json.dumps(data, sort_keys=True, separators=(",", ":"), default=str).encode()
+    ).hexdigest()
+
+
+@dataclass(frozen=True)
+class Actor:
+    id: int
+    role: str
+
+    def owns(self, user):
+        require(self.id == user or self.role == "admin", 403)
+
+    def admin(self):
+        require(self.role == "admin", 403)
+
+
+OPEN = ("INIT_PENDING", "UNKNOWN", "PENDING", "AUTHORIZED")
+
+
+def transition(old, new):
+    if old == new:
+        return False
+    if new == "SUCCEEDED":
+        return old in (*OPEN, "FAILED", "CANCELLED")
+    if old not in OPEN:
+        return False
+    if new in ("FAILED", "CANCELLED", "AUTHORIZED"):
+        return True
+    return new == "PENDING" and old in ("INIT_PENDING", "UNKNOWN")

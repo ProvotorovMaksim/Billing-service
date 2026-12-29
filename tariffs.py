@@ -1,37 +1,37 @@
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from db_provider import get_db, get_tariff as get_tariff_from_bd
-from models import Tariff
-from schemas import Tariff as TariffCreate, Tariff as TariffResponse
+from fastapi import APIRouter, Depends
+from auth import authenticate
+from db_provider import engine, one, run
+from models import Actor, minor, require
+from schemas import Tariff
 
-router = APIRouter(prefix="/tariffs", tags=["tariffs"])
+router = APIRouter()
+catalog = """select t.id,t.id tariff_id,t.name,t.product_id,t.amount_minor,t.amount_minor/100.0 price,t.currency,t.period_days,t.description,t.duration_months,t.features,t.max_devices,t.version from tariffs t join products p on p.id=t.product_id where p.active and t.active"""
 
-@router.get("/", response_model=list[TariffResponse])
-async def get_all_tariffs(db: AsyncSession = Depends(get_db)):
-    """Получить список всех доступных тарифов"""
-    result = await db.execute(select(Tariff))
-    return result.scalars().all()
 
-@router.get("/{tariff_id}", response_model=TariffResponse)
-async def get_tariff(tariff_id: int, db: AsyncSession = Depends(get_db)):
-    """Получить конкретный тариф по ID"""
-    tariff = await get_tariff_from_bd(tariff_id, db)
-    if not tariff:
-        raise HTTPException(status_code=404, detail="Тариф не найден")
-    return tariff
+@router.get("/tariffs")
+@router.get("/tariffs/")
+async def listing():
+    async with engine.connect() as c:
+        return [dict(r) for r in (await run(c, catalog + " order by t.id")).mappings()]
 
-@router.post("/", response_model=TariffResponse, status_code=201)
-async def create_tariff(tariff_data: TariffCreate, db: AsyncSession = Depends(get_db)):
-    """Создать новый тарифный план"""
-    # Проверка на уникальность имени
-    result = await db.execute(select(Tariff).where(Tariff.name == tariff_data.name))
-    if result.scalar_one_or_none():
-        raise HTTPException(status_code=400, detail="Тариф с таким именем уже существует")
-    
-    new_tariff = Tariff(**tariff_data.model_dump())
-    db.add(new_tariff)
-    await db.commit()
-    await db.refresh(new_tariff)
-    
-    return new_tariff
+
+@router.get("/tariffs/{id}")
+async def get(id: int):
+    async with engine.connect() as c:
+        row = await one(c, catalog + " and t.id=:id", id=id)
+        require(row, 404)
+        return row
+
+
+@router.post("/tariffs/", status_code=201)
+async def add(data: Tariff, actor: Actor = Depends(authenticate)):
+    actor.admin()
+    async with engine.begin() as c:
+        row = await one(
+            c,
+            """insert into tariffs(name,product_id,amount_minor,price,period_days,description,created_at,duration_months,features,max_devices)
+    values(:name,:product_id,:n,:price,:period_days,:description,now(),:duration_months,:features,:max_devices) returning id""",
+            **data.model_dump(),
+            n=minor(data.price),
+        )
+        return await one(c, catalog + " and t.id=:id", **row)
