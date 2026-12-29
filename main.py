@@ -50,7 +50,7 @@ async def ready():
     async with engine.connect() as c:
         if await one(
             c,
-            "select version_num from alembic_version where version_num='bill_catalog'",
+            "select version_num from alembic_version where version_num='bill_intake'",
         ):
             return {"status": "ready"}
     return JSONResponse({"status": "migrating"}, 503)
@@ -66,7 +66,7 @@ async def metrics(actor=Depends(authenticate)):
     (select count(*) from payments where state in ('PENDING','UNKNOWN','INIT_PENDING','AUTHORIZED')) pending,
     (select extract(epoch from now()-min(created_at)) from payments where state in ('PENDING','UNKNOWN','INIT_PENDING','AUTHORIZED')) pending_seconds,
     (select extract(epoch from now()-min(created_at)) from payments where state='UNKNOWN') unknown_seconds,
-    (select count(*) from incidents) discrepancies,
+    (select count(*) from incidents) discrepancies,(select coalesce(sum(denied),0) from budgets) rate_denials,(select count(*) from webhook_inbox where status='QUARANTINE') webhook_quarantine,
     (select count(*) from webhook_inbox where status='NEW') inbox_backlog,
     (select count(*) from webhook_inbox where last_error is not null) verification_errors,
     (select coalesce(sum(duplicates),0) from webhook_inbox) duplicates,

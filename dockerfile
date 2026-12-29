@@ -8,4 +8,4 @@ COPY --chown=65532:65532 . .
 USER 65532:65532
 EXPOSE 8008
 ENTRYPOINT ["sh","entry.sh"]
-CMD ["uvicorn","main:app","--host","0.0.0.0","--port","8008","--no-access-log"]
+CMD ["uvicorn","main:app","--host","0.0.0.0","--port","8008","--no-access-log","--no-proxy-headers"]

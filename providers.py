@@ -106,6 +106,18 @@ class Client:
         self.test = test
 
     async def request(self, method, path, **options):
+        if getattr(self, "limited", False):
+            from intake import take
+
+            lane = (
+                "read"
+                if method == "GET" or path in ("GetState", "CheckOrder")
+                else "write"
+            )
+            if not await take(
+                "bank." + type(self).__name__ + "." + lane, 24 if lane == "read" else 12
+            ):
+                raise Temporary()
         try:
             r = await self.http.request(method, self.base + path, **options)
         except httpx.TransportError:
@@ -465,6 +477,7 @@ def configure():
         banks[name] = cls(
             http, account, secret(prefix + "_PASSWORD"), mode == "sandbox"
         )
+        banks[name].limited = True
     return http
 
 

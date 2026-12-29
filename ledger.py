@@ -10,19 +10,26 @@ from events import emit
 
 async def replay(c, uid, scope, key, data):
     args = dict(u=uid, s=scope, k=key, h=digest(data))
-    await lock(c, f"{uid}:{scope}:{key}")
+    # Contenders wait only for the creator. No exclusive lock convoy on replay.
+    winner = await one(
+        c,
+        """insert into api_keys(subject,scope,key,request_hash,resource)
+        values(:u,:s,:k,:h,'') on conflict do nothing returning key""",
+        **args,
+    )
+    if winner:
+        return None, args
     old = await one(
         c, "select * from api_keys where subject=:u and scope=:s and key=:k", **args
     )
-    if old:
-        require(old["request_hash"] == args["h"])
-    return old and old["resource"], args
+    require(old and old["resource"] and old["request_hash"] == args["h"])
+    return old["resource"], args
 
 
 async def remember(c, args, id):
     await run(
         c,
-        "insert into api_keys(subject,scope,key,request_hash,resource) values(:u,:s,:k,:h,:id)",
+        "update api_keys set resource=:id where subject=:u and scope=:s and key=:k and request_hash=:h and resource=''",
         **args,
         id=str(id),
     )
@@ -276,11 +283,47 @@ async def initiate(p, bank):
 
 
 async def accept(provider, account, hook):
+    from intake import take
+
+    args = dict(p=provider, a=account, e=hook["external"], k=digest(hook))
+    priority = provider == "tbank" or hook["kind"] == "refund"
+    if not priority:
+        async with engine.connect() as c:
+            priority = bool(
+                await one(
+                    c,
+                    "select id from payments where provider=:p and provider_account_id=:a and provider_payment_id=:e",
+                    **args,
+                )
+            )
+    require(await take(f"hook.{provider}.{priority}", 80 if priority else 12), 429)
     async with engine.begin() as c:
+        duplicate = await one(
+            c,
+            "update webhook_inbox set duplicates=duplicates+1 where provider=:p and account=:a and dedup_key=:k returning *",
+            **args,
+        )
+        if duplicate:
+            return duplicate
+        await lock(c, f"queue:{provider}:{priority}")
+        saved = await one(
+            c,
+            "select id from webhook_inbox where provider=:p and account=:a and dedup_key=:k",
+            **args,
+        )
+        if not saved:
+            backlog = await one(
+                c,
+                "select count(*) n from webhook_inbox where provider=:p and priority=:priority and status='NEW'",
+                p=provider,
+                priority=priority,
+            )
+            require(backlog["n"] < (2000 if priority else 200), 503)
         return await one(
             c,
-            """insert into webhook_inbox(provider,account,dedup_key,external_id,kind,expected_ref,expected_amount,event)
-    values(:p,:a,:k,:e,:t,:ref,:n,:event) on conflict(provider,account,dedup_key) do update set duplicates=webhook_inbox.duplicates+1 returning *""",
+            """insert into webhook_inbox(provider,account,dedup_key,external_id,kind,expected_ref,expected_amount,event,priority)
+    values(:p,:a,:k,:e,:t,:ref,:n,:event,:priority) on conflict(provider,account,dedup_key) do update set duplicates=webhook_inbox.duplicates+1 returning *""",
+            priority=priority,
             p=provider,
             a=account,
             k=digest(hook),

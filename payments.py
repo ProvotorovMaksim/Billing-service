@@ -1,4 +1,5 @@
-import json, time
+import json
+import intake
 from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import PlainTextResponse, JSONResponse
@@ -124,16 +125,10 @@ def unique(items):
     return d
 
 
-limits = {}
-
-
 async def hook(request, name):
     bank = registry(name)
-    now = int(time.monotonic())
-    stamp, count = limits.get(name, (now, 0))
-    count = count + 1 if stamp == now else 1
-    limits[name] = now, count
-    require(count <= 50, 429)
+    if name == "yookassa":
+        intake.check_peer(request)
     require(
         request.headers.get("content-type", "").split(";")[0].strip().lower()
         == "application/json",
@@ -146,6 +141,7 @@ async def hook(request, name):
     try:
         data = json.loads(raw, object_pairs_hook=unique)
         require(isinstance(data, dict), 422)
+        intake.complexity(data)
         event = bank.verify(data)
     except (KeyError, ValueError, TypeError, RecursionError):
         require(False, 422)

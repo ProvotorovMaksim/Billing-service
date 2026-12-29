@@ -26,7 +26,13 @@ async def work(role):
                     for table in ("webhook_inbox", "payments", "refunds"):
                         if stop.is_set():
                             break
-                        busy |= await jobs.check(table, providers.registry)
+                        if table == "webhook_inbox":
+                            for priority in (True, False):
+                                busy |= await jobs.check(
+                                    table, providers.registry, priority
+                                )
+                        else:
+                            busy |= await jobs.check(table, providers.registry)
             except Exception as exc:
                 print(json.dumps(dict(role=role, error=type(exc).__name__)), flush=True)
                 busy = False

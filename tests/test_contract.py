@@ -13,7 +13,8 @@ async def web(database, monkeypatch):
         app.dependency_overrides, authenticate, lambda: Actor(2, "user")
     )
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app, client=("185.71.76.1", 1234)),
+        base_url="http://test",
     ) as h:
         yield h
 

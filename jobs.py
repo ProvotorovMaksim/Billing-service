@@ -34,7 +34,11 @@ async def expire():
         return True
 
 
-async def check(table, registry):
+async def check(table, registry, priority=None):
+    lane = ""
+    if table == "webhook_inbox" and priority is not None:
+        lane = "and priority" if priority else "and not priority"
+
     count = {"payments": "checks", "webhook_inbox": "attempts", "refunds": "checks"}[
         table
     ]
@@ -42,16 +46,34 @@ async def check(table, registry):
         r = await one(
             c,
             f"""update {table} set {count}={count}+1,next_check=now()+make_interval(secs=>60+least(3600,2^least({count},12))+random())
-    where id=(select id from {table} where next_check<=now() order by next_check limit 1 for update skip locked) returning *""",
+    where id=(select id from {table} where next_check<=now() {lane} order by next_check limit 1 for update skip locked) returning *""",
         )
         if not r:
             return False
         if r[count] > 20:
+            if table == "webhook_inbox":
+                await run(
+                    c,
+                    "update webhook_inbox set status='QUARANTINE' where id=:id",
+                    id=r["id"],
+                )
             await incident(c, table + "_review", r["id"])
             await run(c, f"update {table} set next_check=null where id=:id", id=r["id"])
             return True
     try:
         if table == "webhook_inbox":
+            from intake import take
+
+            if not await take(
+                f"verify.{r['provider']}.{r['priority']}", 10 if r["priority"] else 2
+            ):
+                async with engine.begin() as c:
+                    await run(
+                        c,
+                        "update webhook_inbox set attempts=attempts-1,next_check=now()+interval '2 seconds' where id=:id and status='NEW'",
+                        id=r["id"],
+                    )
+                return False
             await process(r, registry(r["provider"]))
         elif table == "refunds":
             from refunds import reconcile
