@@ -1,39 +1,15 @@
-name: Deploy to Production
-
-on:
-  push:
-    branches:
-      - main
-
+name: Billing integration tests
+on: [pull_request, workflow_dispatch]
+permissions:
+  contents: read
 jobs:
-  deploy:
+  test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Deploy via SSH and Git Pull
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          password: ${{ secrets.SSH_PASSWORD }}
-          script: |
-            echo "Переход в директорию проекта..."
-            cd ~/Billing-service
-            
-            echo "Сброс локальных изменений (чтобы git pull не конфликтовал)..."
-            git reset --hard HEAD
-            git clean -fd -e .env
-            
-            echo "Обновление кода из репозитория..."
-            git pull origin main
-            
-            echo "Пересборка и перезапуск контейнеров..."
-            docker compose down
-            docker compose up -d --build
-            
-            echo "Очистка старых образов..."
-            docker image prune -f
-            
-            echo "✅ Деплой успешно завершен!"
+      - uses: actions/checkout@v4
+      - run: |
+          export POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          docker compose --profile test config -q
+          docker compose build tests
+          docker compose run --rm tests

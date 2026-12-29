@@ -1,65 +1,171 @@
-from fastapi import APIRouter as Router, Depends, HTTPException
-from db_provider import get_db, AsyncSession, get_subscription, get_tariff, add_payment, set_payment_id, payment_callback
-from schemas import PaymentRequest, PaymentConfirmationRequest
-from models import PaymentStatus, Payment
-from yookassa_service import YookassaService
-from kafka_producer import publish_payment_success
-from logging import getLogger
+import json
+import intake
+from uuid import UUID
+from fastapi import APIRouter, Depends, Header, Request
+from fastapi.responses import PlainTextResponse, JSONResponse
+from auth import authenticate, check_key
+from db_provider import engine, one
+from models import Actor, require
+from schemas import Statement, Checkout, PaymentRequest, Order, Refund
+from providers import registry
+import ledger, refunds
 
-logger = getLogger("payments")
-logger.setLevel("INFO")
+router = APIRouter()
 
-yookassa = YookassaService()
 
-router = Router()
+def key(idempotency_key: str = Header(default="")):
+    return check_key(idempotency_key)
+
+
+def view(p):
+    state = p["state"]
+    if state == "SUCCEEDED":
+        action = "paid"
+    elif state in ("FAILED", "CANCELLED"):
+        action = "retry_order"
+    elif state == "LEGACY" or p["next_check"] is None:
+        action = "contact_support"
+    elif state == "PENDING" and p["redirect_url"]:
+        action = "continue_payment"
+    elif state == "PENDING":
+        action = "await_bank_closure"
+    elif state == "AUTHORIZED":
+        action = "await_capture"
+    else:
+        action = "reconciling"
+    return {
+        "next_action": action,
+        "redirect_url": p["redirect_url"] if action == "continue_payment" else None,
+        **{
+            k: p[k]
+            for k in (
+                "id",
+                "order_id",
+                "provider",
+                "provider_payment_id",
+                "state",
+                "amount_minor",
+                "currency",
+            )
+        },
+    }
+
+
+@router.post("/api/v2/orders")
+async def new(data: Order, actor: Actor = Depends(authenticate), k: str = Depends(key)):
+    async with engine.begin() as c:
+        return await ledger.order_in(c, actor.id, k, data.model_dump())
+
+
+@router.post("/api/v2/orders/{id}/payments")
+async def start(id: UUID, actor: Actor = Depends(authenticate), k: str = Depends(key)):
+    async with engine.begin() as c:
+        p, b = await ledger.attempt(c, actor.id, k, id, registry)
+    return view(await ledger.initiate(p, b))
+
+
+@router.get("/api/v2/payments/{id}")
+async def status(id: int, actor: Actor = Depends(authenticate)):
+    async with engine.connect() as c:
+        p = await one(c, "select * from payments where id=:id", id=id)
+    require(p, 404)
+    actor.owns(p["user_id"])
+    return view(p)
+
+
+@router.post("/api/v2/payments/{id}/refunds")
+async def refund(
+    id: int, data: Refund, actor: Actor = Depends(authenticate), k: str = Depends(key)
+):
+    r = await refunds.reserve(actor, k, id, data.model_dump(), registry)
+    return {k: r[k] for k in ("id", "payment_id", "amount_minor", "status")}
+
+
+async def legacy(data, actor, k, scope):
+    require(data.user_id == actor.id, 403)
+    body = data.model_dump()
+    if "amount" in body:
+        body["amount"] = format(body["amount"], ".2f")
+    async with engine.begin() as c:
+        o = await ledger.order_in(c, actor.id, k, body, scope)
+        p, b = await ledger.attempt(
+            c, actor.id, k, o["id"], registry, scope + "-attempt"
+        )
+    p = await ledger.initiate(p, b)
+    result = view(p)
+    if result["next_action"] not in ("continue_payment", "reconciling"):
+        return result
+    if result["next_action"] == "reconciling":
+        result["order_id"] = str(result["order_id"])
+        return JSONResponse(result, 202, headers={"Retry-After": "5"})
+    if scope == "create":
+        return dict(order_id=data.order_id, confirmation_url=p["redirect_url"])
+    return dict(
+        payment_id=p["provider_payment_id"],
+        amount=p["amount_minor"] / 100,
+        redirect_url=p["redirect_url"],
+    )
+
 
 @router.post("/create/")
-async def create_payment(
-    payment_data: PaymentRequest,
-    db: AsyncSession = Depends(get_db)
+async def create(data: PaymentRequest, actor: Actor = Depends(authenticate)):
+    return await legacy(data, actor, check_key(data.order_id), "create")
+
+
+@router.post("/payments")
+async def checkout(
+    data: Checkout, actor: Actor = Depends(authenticate), k: str = Depends(key)
 ):
-    subscription = await get_subscription(payment_data.subscription_id, db)
+    return await legacy(data, actor, k, "checkout")
 
-    tariff = await get_tariff(subscription.tariff_id, db)
 
-    payment = Payment(
-        subscription_id=payment_data.subscription_id,
-        user_id=payment_data.user_id,
-        amount=payment_data.amount,
-        status=PaymentStatus.PENDING
+def unique(items):
+    d = dict(items)
+    require(len(d) == len(items), 422)
+    return d
+
+
+async def hook(request, name):
+    bank = registry(name)
+    if name == "yookassa":
+        intake.check_peer(request)
+    require(
+        request.headers.get("content-type", "").split(";")[0].strip().lower()
+        == "application/json",
+        415,
     )
+    raw = bytearray()
+    async for part in request.stream():
+        require(len(raw) + len(part) <= 65536, 413)
+        raw.extend(part)
+    try:
+        data = json.loads(raw, object_pairs_hook=unique)
+        require(isinstance(data, dict), 422)
+        intake.complexity(data)
+        event = bank.verify(data)
+    except (KeyError, ValueError, TypeError, RecursionError):
+        require(False, 422)
+    await ledger.accept(name, bank.account, event)
+    return PlainTextResponse("OK")
 
-    await add_payment(payment, db)
-
-    yookassa_result = yookassa.create_payment(
-        amount=payment_data.amount,
-        description=f"Оплата подписки {tariff.name}",
-        order_id=payment_data.order_id
-    )
-
-    await set_payment_id(payment.id, yookassa_result["yookassa_payment_id"], db)
-
-    return {
-        "order_id": payment_data.order_id,
-        "confirmation_url": yookassa_result["confirmation_url"]
-    }
 
 @router.post("/webhook")
-async def yookassa_webhook(
-    confirmation: PaymentConfirmationRequest,
-    db: AsyncSession = Depends(get_db)
+@router.post("/webhooks/yookassa")
+async def yoo(request: Request):
+    return await hook(request, "yookassa")
+
+
+@router.post("/webhooks/tbank")
+async def tbank(request: Request):
+    return await hook(request, "tbank")
+
+
+@router.post("/api/v2/payments/{id}/refunds/reconcile")
+async def reconcile_statement(
+    id: int,
+    data: Statement,
+    actor: Actor = Depends(authenticate),
+    k: str = Depends(key),
 ):
-    if confirmation.event != "payment.succeded":
-        return {"status": "ignored"}
-
-    payment = await payment_callback(confirmation.yookassa_payment_id, db)
-
-    if payment is None:
-        logger.error("payment is null")
-        raise
-
-    publish_payment_success(payment)
-
-    return {
-        "status": "success"
-    }
+    r = await refunds.attest(actor, k, id, data.model_dump())
+    return {key: r[key] for key in ("id", "payment_id", "amount_minor", "status")}
