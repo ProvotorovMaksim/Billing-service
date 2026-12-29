@@ -37,6 +37,14 @@ async def emit(c, kind, order, payment, **extra):
         data=data,
     )
 
+    if kind.startswith("subscription."):
+        version = await one(
+            c,
+            "update subscriptions set aggregate_version=aggregate_version+1 where id=:id returning aggregate_version",
+            id=sid,
+        )
+        envelope.update(version)
+
     async def append(event_id, topic, payload):
         await run(
             c,
@@ -170,8 +178,16 @@ async def consume(name, raw, effect, commit):
         ):
             raise ValueError()
         if event["event_type"].startswith("billing.subscription."):
+            v = event.get("aggregate_version")
+            if "aggregate_version" in event and (
+                type(v) is not int or v < 1 or v > 9223372036854775807
+            ):
+                raise ValueError()
             if not datetime.fromisoformat(data["ends_at"]).tzinfo or data["status"] != (
-                "EXPIRED" if event["event_type"].endswith("expired") else "ACTIVE"
+                {
+                    "billing.subscription.expired": "EXPIRED",
+                    "billing.subscription.revoked": "CANCELLED",
+                }.get(event["event_type"], "ACTIVE")
             ):
                 raise ValueError()
         if event["event_type"] == "billing.refund.succeeded":
@@ -187,6 +203,8 @@ async def consume(name, raw, effect, commit):
                     "payment.failed",
                     "subscription.activated",
                     "subscription.expired",
+                    "subscription.adjusted",
+                    "subscription.revoked",
                     "subscription.renewed",
                     "refund.succeeded",
                 )
@@ -218,5 +236,54 @@ async def consume(name, raw, effect, commit):
                 n=name,
                 id=eid,
             ):
-                await effect(c, event)
+                if not event["event_type"].startswith(
+                    "billing.subscription."
+                ) or await advance(
+                    c, name, data["subscription_id"], event.get("aggregate_version")
+                ):
+                    await effect(c, event)
     await commit()
+
+
+async def advance(c, name, sid, version, repair=False):
+    args = dict(name=name, sid=sid)
+    await run(
+        c,
+        "insert into subscription_cursor(consumer_name,sid) values(:name,:sid) on conflict do nothing",
+        **args,
+    )
+    row = await one(
+        c,
+        "select * from subscription_cursor where consumer_name=:name and sid=:sid for update",
+        **args,
+    )
+    if version is None:
+        await run(
+            c,
+            "update subscription_cursor set repair=true where consumer_name=:name and sid=:sid",
+            **args,
+        )
+        return False
+    if version < row["version"] or (
+        version == row["version"] and not (repair and row["repair"])
+    ):
+        return False
+    gap = not repair and (row["repair"] or version > row["version"] + 1)
+    await run(
+        c,
+        "update subscription_cursor set version=:v,repair=:gap where consumer_name=:name and sid=:sid",
+        **args,
+        v=version,
+        gap=gap,
+    )
+    return True
+
+
+async def repair_cursor(name, sid, fetch, replace):
+    """fetch reads the trusted snapshot outside the transaction. replace is a local upsert."""
+    snap = await fetch(sid)
+    if snap["id"] != sid or type(snap["aggregate_version"]) is not int:
+        raise ValueError()
+    async with engine.begin() as c:
+        if await advance(c, name, sid, snap["aggregate_version"], True):
+            await replace(c, snap)

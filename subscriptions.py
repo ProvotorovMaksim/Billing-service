@@ -84,3 +84,16 @@ async def get(id: int, actor: Actor = Depends(authenticate)):
         if s["status"] == "ACTIVE" and not s["entitled"]:
             s["status"] = "EXPIRED"
         return s
+
+
+@router.get("/api/v2/subscriptions/{id}/snapshot")
+async def snapshot(id: int, actor: Actor = Depends(authenticate)):
+    require(actor.role in ("service", "admin"), 403)
+    async with engine.connect() as c:
+        row = await one(
+            c,
+            f"select id,aggregate_version,user_id,product_id,status,end_date,({VALID}) entitled from subscriptions where id=:id",
+            id=id,
+        )
+        require(row, 404)
+        return row
