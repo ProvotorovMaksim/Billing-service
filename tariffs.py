@@ -10,9 +10,18 @@ catalog = """select t.id,t.id tariff_id,t.name,t.product_id,t.amount_minor,t.amo
 
 @router.get("/tariffs")
 @router.get("/tariffs/")
-async def listing():
+async def listing(product_id: int = 1):
     async with engine.connect() as c:
-        return [dict(r) for r in (await run(c, catalog + " order by t.id")).mappings()]
+        return [
+            dict(r)
+            for r in (
+                await run(
+                    c,
+                    catalog + " and t.product_id=:product order by t.id",
+                    product=product_id,
+                )
+            ).mappings()
+        ]
 
 
 @router.get("/tariffs/{id}")
