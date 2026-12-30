@@ -1,4 +1,4 @@
-from os import getenv
+from settings import validate_auth
 from access_v4 import keys
 from starlette.concurrency import run_in_threadpool
 from fastapi import Depends
@@ -16,6 +16,7 @@ import tariffs, subscriptions, payments
 
 @asynccontextmanager
 async def lifespan(app):
+    validate_auth()
     http = providers.configure()
     try:
         yield
@@ -50,8 +51,7 @@ async def live():
 
 @app.get("/health/ready")
 async def ready():
-    if getenv("AUTH_PROFILE") == "v4":
-        await run_in_threadpool(keys().get)
+    await run_in_threadpool(keys().get)
     async with engine.connect() as c:
         if await one(
             c,

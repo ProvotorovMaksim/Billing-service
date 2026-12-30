@@ -80,6 +80,8 @@ async def test_v4(database, monkeypatch):
         assert (await post()).status_code == 200
         for bad in [
             dict(aud="other"),
+            dict(aud=["billing", "other"]),
+            dict(role="admin"),
             dict(sub="02"),
             dict(iss="other"),
             dict(typ="JWT"),

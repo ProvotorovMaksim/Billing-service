@@ -110,6 +110,7 @@ class KeySet:
                 and 0 < a["exp"] - a["iat"] <= 300
                 and a["jti"]
             )
+            require("role" not in a)
             client = a["client_id"]
             require(
                 re.fullmatch("[a-z0-9-]{1,64}", client)
@@ -139,5 +140,9 @@ class KeySet:
 
 
 @lru_cache(maxsize=1)
+def _keys(issuer, ca):
+    return KeySet(issuer, ca)
+
+
 def keys():
-    return KeySet(os.environ["JWT_ISSUER"], os.getenv("JWT_CA_FILE"))
+    return _keys(os.getenv("JWT_ISSUER", ""), os.getenv("JWT_CA_FILE") or None)

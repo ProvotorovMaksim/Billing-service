@@ -29,3 +29,12 @@
 
 ## 009. Eligibility and Identity v4
 Persist nullable device limit, features and months when the order is inserted. Resolve the effective term by time and revoked_at, never infer missing historical values from a newer tariff. A null limit prohibits provisioning. No changes to financial transitions. Existing pinned RS256 deployments stay separate from the opt-in v4 issuer. Production v4 admin disabled pending step-up.
+
+
+## 010 · Single verifier for Platform v4
+
+Supersedes the pinned deployment option in ADR 009. Only the configured
+Identity HTTPS JWKS may verify RS256 access tokens. Reject static keys,
+other profiles and mismatched audience at startup. Existing pinned staging
+must stay on its prior revision until a separately approved cutover.
+No changes to ledger data, account identifiers or schema.

@@ -1,6 +1,6 @@
 from os import getenv
-import jwt
 from access_v4 import keys
+from settings import validate_profile
 from fastapi import Request, Header, HTTPException
 from models import Actor, require
 
@@ -8,39 +8,21 @@ from models import Actor, require
 def authenticate(
     authorization: str = Header(default=""), request: Request = None
 ) -> Actor:
-    if getenv("AUTH_PROFILE") == "v4":
-        require(
-            request
-            and request.url.scheme == "https"
-            and len(request.headers.getlist("authorization")) == 1,
-            401,
-        )
-        return resource_actor(
-            keys().read(authorization, "billing"),
-            request.method,
-            request.scope["route"].path,
-        )
-    require(getenv("AUTH_PROFILE", "pinned") == "pinned", 503)
-    key = getenv("JWT_PUBLIC_KEY", "").replace("\\n", "\n")
-    issuer, aud = getenv("JWT_ISSUER"), getenv("JWT_AUDIENCE")
-    require(authorization.startswith("Bearer ") and len(authorization) < 8192, 401)
-    require(key and issuer and aud, 503)
     try:
-        claims = jwt.decode(
-            authorization[7:],
-            key,
-            algorithms=["RS256"],
-            issuer=issuer,
-            audience=aud,
-            options={"require": ["exp", "sub", "aud", "iss"]},
-        )
-        uid = int(claims["sub"])
-        require(0 < uid <= 2147483647 and str(uid) == claims["sub"], 401)
-        role = claims.get("role", "user")
-        require(role in ("user", "service", "admin"), 403)
-        return Actor(uid, role)
-    except (jwt.PyJWTError, ValueError, TypeError):
-        raise HTTPException(401, "Invalid bearer") from None
+        validate_profile()
+    except RuntimeError:
+        raise HTTPException(503, "Invalid authentication configuration") from None
+    require(
+        request
+        and request.url.scheme == "https"
+        and len(request.headers.getlist("authorization")) == 1,
+        401,
+    )
+    return resource_actor(
+        keys().read(authorization, "billing"),
+        request.method,
+        request.scope["route"].path,
+    )
 
 
 def check_key(value):
