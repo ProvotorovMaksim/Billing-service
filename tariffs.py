@@ -35,6 +35,7 @@ async def get(id: int):
 @router.post("/tariffs/", status_code=201)
 async def add(data: Tariff, actor: Actor = Depends(authenticate)):
     actor.admin()
+    actor.product(data.product_id)
     async with engine.begin() as c:
         row = await one(
             c,

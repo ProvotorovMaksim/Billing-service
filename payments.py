@@ -54,12 +54,15 @@ def view(p):
 @router.post("/api/v2/orders")
 async def new(data: Order, actor: Actor = Depends(authenticate), k: str = Depends(key)):
     async with engine.begin() as c:
-        return await ledger.order_in(c, actor.id, k, data.model_dump())
+        order = await ledger.order_in(c, actor.id, k, data.model_dump())
+        actor.product(order["product_id"])
+        return order
 
 
 @router.post("/api/v2/orders/{id}/payments")
 async def start(id: UUID, actor: Actor = Depends(authenticate), k: str = Depends(key)):
     async with engine.begin() as c:
+        await authorize_order(c, actor, id)
         p, b = await ledger.attempt(c, actor.id, k, id, registry)
     return view(await ledger.initiate(p, b))
 
@@ -68,7 +71,8 @@ async def start(id: UUID, actor: Actor = Depends(authenticate), k: str = Depends
 async def status(id: int, actor: Actor = Depends(authenticate)):
     async with engine.connect() as c:
         p = await one(c, "select * from payments where id=:id", id=id)
-    require(p, 404)
+        require(p, 404)
+        await authorize_order(c, actor, p["order_id"])
     actor.owns(p["user_id"])
     return view(p)
 
@@ -77,6 +81,7 @@ async def status(id: int, actor: Actor = Depends(authenticate)):
 async def refund(
     id: int, data: Refund, actor: Actor = Depends(authenticate), k: str = Depends(key)
 ):
+    await admin_product(actor, id)
     r = await refunds.reserve(actor, k, id, data.model_dump(), registry)
     return {k: r[k] for k in ("id", "payment_id", "amount_minor", "status")}
 
@@ -88,6 +93,7 @@ async def legacy(data, actor, k, scope):
         body["amount"] = format(body["amount"], ".2f")
     async with engine.begin() as c:
         o = await ledger.order_in(c, actor.id, k, body, scope)
+        actor.product(o["product_id"])
         p, b = await ledger.attempt(
             c, actor.id, k, o["id"], registry, scope + "-attempt"
         )
@@ -167,5 +173,25 @@ async def reconcile_statement(
     actor: Actor = Depends(authenticate),
     k: str = Depends(key),
 ):
+    await admin_product(actor, id)
     r = await refunds.attest(actor, k, id, data.model_dump())
     return {key: r[key] for key in ("id", "payment_id", "amount_minor", "status")}
+
+
+async def authorize_order(c, actor, oid):
+    if actor.products is not None:
+        o = await one(c, "select product_id,user_id from orders where id=:id", id=oid)
+        require(o and actor.user_id == o["user_id"], 404)
+        actor.product(o["product_id"])
+
+
+async def admin_product(actor, pid):
+    if actor.products is not None:
+        async with engine.connect() as c:
+            o = await one(
+                c,
+                "select product_id from orders join payments p on p.order_id=orders.id where p.id=:i",
+                i=pid,
+            )
+            require(o, 404)
+            actor.product(o["product_id"])

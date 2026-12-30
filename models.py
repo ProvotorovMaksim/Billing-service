@@ -34,11 +34,30 @@ def digest(data):
 
 @dataclass(frozen=True)
 class Actor:
-    id: int
+    id: int | None
     role: str
+    actor_kind: str = ""
+    client_id: str = ""
+    scopes: frozenset = frozenset()
+    products: frozenset | None = None
+
+    @property
+    def user_id(self):
+        return None if self.role == "service" else self.id
+
+    @property
+    def service_id(self):
+        return (
+            self.client_id
+            if self.role == "service" or self.actor_kind == "delegated_user"
+            else None
+        )
+
+    def product(self, p):
+        require(self.products is None or p in self.products, 403)
 
     def owns(self, user):
-        require(self.id == user or self.role == "admin", 403)
+        require((self.role == "user" and self.id == user) or self.role == "admin", 403)
 
     def admin(self):
         require(self.role == "admin", 403)

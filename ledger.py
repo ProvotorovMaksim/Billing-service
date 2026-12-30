@@ -55,14 +55,17 @@ async def order_in(c, uid, key, data, scope="order"):
         s = await ensure_subscription(c, uid, t)
     order = await one(
         c,
-        """insert into orders(id,user_id,product_id,tariff_id,subscription_id,name,version,period_days,amount_minor,currency)
- values(:id,:u,:product_id,:tariff,:sid,:name,:version,:period_days,:amount_minor,:currency) returning *""",
+        """insert into orders(id,user_id,product_id,tariff_id,subscription_id,name,version,period_days,amount_minor,currency,plan_max_devices,plan_features,plan_months)
+ values(:id,:u,:product_id,:tariff,:sid,:name,:version,:period_days,:amount_minor,:currency,:max_devices,:features,:duration_months) returning *""",
         **{
             k: t[k]
             for k in (
                 "product_id",
                 "name",
                 "version",
+                "max_devices",
+                "features",
+                "duration_months",
                 "period_days",
                 "amount_minor",
                 "currency",
