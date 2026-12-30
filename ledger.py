@@ -4,7 +4,6 @@ from uuid import uuid4
 from datetime import timedelta
 from db_provider import engine, run, one, lock
 from models import digest, require, transition, minor
-from subscriptions import plan, ensure_subscription
 from events import emit
 
 
@@ -36,6 +35,8 @@ async def remember(c, args, id):
 
 
 async def order_in(c, uid, key, data, scope="order"):
+    from subscriptions import plan, ensure_subscription
+
     old, args = await replay(c, uid, scope, key, data)
     if old:
         return await one(c, "select * from orders where id=:id", id=old)

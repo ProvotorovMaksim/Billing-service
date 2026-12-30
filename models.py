@@ -3,11 +3,12 @@
 from decimal import Decimal
 from dataclasses import dataclass
 import hashlib, json
-from fastapi import HTTPException
 
 
 def require(condition, status=409):
     if not condition:
+        from fastapi import HTTPException
+
         raise HTTPException(status, "Request rejected")
 
 

@@ -4,8 +4,6 @@ import hashlib, hmac, os, re
 from typing import Protocol, TypedDict, NotRequired
 from dataclasses import dataclass
 from urllib.parse import urlsplit
-import httpx
-from fastapi import HTTPException
 from models import require, rub, minor
 from settings import secret
 
@@ -106,6 +104,8 @@ class Client:
         self.test = test
 
     async def request(self, method, path, **options):
+        import httpx
+
         if getattr(self, "limited", False):
             from intake import take
 
@@ -162,6 +162,8 @@ class Yoo(Client):
 
     @staticmethod
     def resume_url(d):
+        from fastapi import HTTPException
+
         confirmation = d.get("confirmation") or {}
         if isinstance(confirmation, dict) and confirmation.get("type") == "redirect":
             try:
@@ -452,6 +454,8 @@ def configure():
     mode = os.getenv("BANK_MODE", "off")
     if mode == "off":
         return None
+    import httpx
+
     http = httpx.AsyncClient(
         timeout=httpx.Timeout(8, connect=3),
         limits=httpx.Limits(max_connections=12),

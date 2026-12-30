@@ -1,5 +1,4 @@
 from os import getenv
-from pydantic import SecretStr
 
 
 def db_url():
@@ -19,6 +18,8 @@ def brokers():
 
 
 def secret(name):
+    from pydantic import SecretStr
+
     value = SecretStr(getenv(name, ""))
     if not value.get_secret_value():
         raise RuntimeError("Missing " + name)
