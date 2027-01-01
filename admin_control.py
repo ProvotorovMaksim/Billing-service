@@ -4,9 +4,26 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from db_provider import one, run
-from models import require
+from models import digest, require
 
 CAPABILITIES = {"refunds:create", "refunds:reconcile", "tariffs:write"}
+
+
+def refund_params(payment_id, amount_minor, currency, reason):
+    """Canonical financial parameters used by both grant and refund paths."""
+    return digest({
+        "payment_id": str(payment_id),
+        "amount_minor": int(amount_minor),
+        "currency": str(currency),
+        "reason": str(reason),
+    })
+
+
+def tariff_params(data):
+    """Canonical parameters for the tariff-create administrative grant."""
+    if hasattr(data, "model_dump"):
+        data = data.model_dump()
+    return digest(data)
 
 
 def _capability(value):
@@ -38,7 +55,13 @@ async def issue(
 
     _capability(capability)
     require(max_uses == 1, 422)
-    require(operator_id > 0 and created_by > 0 and token_jti and approval_ref, 422)
+    require(
+        operator_id > 0 and created_by > 0 and token_jti and approval_ref
+        and operation and len(operation) <= 128
+        and len(params_sha256) == 64
+        and all(ch in "0123456789abcdef" for ch in params_sha256),
+        422,
+    )
     require(expires_at.tzinfo is not None, 422)
     require(expires_at > datetime.now(timezone.utc), 422)
     UUID(grant_id)
@@ -95,13 +118,6 @@ async def consume(c, actor, capability: str, operation: str, resource: str, key:
         """select * from admin_grants where grant_id=:grant_id for update""",
         grant_id=actor.grant_id,
     )
-    if not row and actor.grant_operation == operation and actor.grant_resource == resource and actor.grant_params_sha256 == (params_sha256 or actor.grant_params_sha256):
-        await run(c, """insert into admin_grants(grant_id,operator_id,token_jti,capability,expires_at,approval_ref,created_by,max_uses,operation,resource,params_sha256)
-                       values(:id,:operator,:jti,:capability,:expires,:approval,:operator,1,:operation,:resource,:params)""",
-                 id=actor.grant_id, operator=actor.id, jti=actor.jti, capability=capability,
-                 expires=actor.grant_expires_at, approval="auth-issued", operation=operation,
-                 resource=resource, params=params_sha256 or actor.grant_params_sha256)
-        row = await one(c, "select * from admin_grants where grant_id=:grant_id for update", grant_id=actor.grant_id)
     require(
         row
         and row["operator_id"] == actor.id
@@ -112,9 +128,9 @@ async def consume(c, actor, capability: str, operation: str, resource: str, key:
         and row["uses"] < row["max_uses"],
         403,
     )
-    require(not row["operation"] or row["operation"] == operation, 403)
-    require(not row["resource"] or row["resource"] == resource, 403)
-    require(not row["params_sha256"] or row["params_sha256"] == (params_sha256 or actor.grant_params_sha256), 403)
+    require(row["operation"] == operation, 403)
+    require(row["resource"] == resource, 403)
+    require(params_sha256 and row["params_sha256"] == params_sha256, 403)
     await run(
         c,
         "update admin_grants set uses=uses+1 where grant_id=:grant_id",
