@@ -12,9 +12,9 @@ async def dependencies(broker):
         # Workers must not run against a schema older than the current
         # security-control head.  ``bill_eligibility`` is retained as a
         # compatibility head for databases created before admin controls were
-        # introduced; normal migrations end at ``bill_admin_controls``.
+        # introduced; the current grant-binding migration extends that head.
         if not version or version["version_num"] not in {
-            "bill_eligibility", "bill_admin_controls"
+            "bill_eligibility", "bill_admin_controls", "admin_grant_binding"
         }:
             raise RuntimeError("Migration pending")
     if broker is not None:

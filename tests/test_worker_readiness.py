@@ -76,3 +76,12 @@ async def test_pending_schema(database, monkeypatch):
     monkeypatch.setattr(worker, "one", pending)
     with pytest.raises(RuntimeError, match="Migration pending"):
         await worker.dependencies(None)
+
+
+@pytest.mark.parametrize("head", ["bill_admin_controls", "admin_grant_binding"])
+async def test_current_schema_heads_are_ready(database, monkeypatch, head):
+    async def current(*args):
+        return {"version_num": head}
+
+    monkeypatch.setattr(worker, "one", current)
+    await worker.dependencies(None)
