@@ -7,11 +7,12 @@ from main import app
 from auth import authenticate
 from db_provider import engine
 import admin_control
+from schemas import Tariff
 
 
 async def admin_for(data):
     grant_id = uuid4()
-    params = admin_control.tariff_params(data)
+    params = admin_control.tariff_params(Tariff.model_validate(data))
     jti = "tariff-test-" + str(grant_id)
     async with engine.begin() as c:
         await admin_control.issue(
