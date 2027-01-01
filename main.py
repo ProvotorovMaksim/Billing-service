@@ -55,7 +55,8 @@ async def ready():
     async with engine.connect() as c:
         if await one(
             c,
-            "select version_num from alembic_version where version_num='bill_eligibility'",
+            """select version_num from alembic_version
+               where version_num in ('bill_eligibility','bill_admin_controls')""",
         ):
             return {"status": "ready"}
     return JSONResponse({"status": "migrating"}, 503)
