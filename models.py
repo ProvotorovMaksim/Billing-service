@@ -43,6 +43,10 @@ class Actor:
     products: frozenset | None = None
     grant_id: str | None = None
     jti: str | None = None
+    grant_operation: str | None = None
+    grant_resource: str | None = None
+    grant_params_sha256: str | None = None
+    grant_expires_at: object | None = None
 
     @property
     def user_id(self):

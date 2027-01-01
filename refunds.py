@@ -32,7 +32,7 @@ async def reserve(actor, key, id, data, registry, step_up=False):
             return await one(c, "select * from refunds where id=:id", id=old)
         if step_up:
             await admin_control.consume(
-                c, actor, "refunds:create", "refund.create", id, key
+                c, actor, "refunds:create", "refund.create", id, key, digest(data)
             )
         o, p = await payment(c, id)
         require(not p["refund_review"])
@@ -231,7 +231,7 @@ async def attest(actor, key, pid, data, step_up=False):
             return await one(c, "select * from refunds where id=:id", id=old)
         if step_up:
             await admin_control.consume(
-                c, actor, "refunds:reconcile", "refund.reconcile", pid, key
+                c, actor, "refunds:reconcile", "refund.reconcile", pid, key, digest(data)
             )
         _, p = await payment(c, pid)
         require(

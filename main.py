@@ -56,7 +56,7 @@ async def ready():
         if await one(
             c,
             """select version_num from alembic_version
-               where version_num in ('bill_eligibility','bill_admin_controls')""",
+               where version_num in ('bill_eligibility','bill_admin_controls','admin_grant_binding')""",
         ):
             return {"status": "ready"}
     return JSONResponse({"status": "migrating"}, 503)

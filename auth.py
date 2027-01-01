@@ -110,4 +110,9 @@ def resource_actor(a, method, path):
         frozenset(a.get("products", [])),
         a.get("admin_grant_id") if subject == "admin" else None,
         a.get("jti"),
+        a.get("admin_operation"),
+        a.get("admin_resource"),
+        a.get("admin_params_sha256"),
+        __import__("datetime").datetime.fromtimestamp(a["exp"], __import__("datetime").timezone.utc)
+        if subject == "admin" and a.get("exp") else None,
     )
