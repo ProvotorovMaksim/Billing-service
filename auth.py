@@ -1,4 +1,5 @@
 from os import getenv
+from uuid import UUID
 from access_v4 import keys
 from settings import validate_profile
 from fastapi import Request, Header, HTTPException
@@ -86,6 +87,20 @@ def resource_actor(a, method, path):
             and getenv("BANK_MODE") == "off",
             403,
         )
+        # Sensitive routes require a short-lived, one-use grant issued by the
+        # owner-controlled authorization procedure.  The grant is checked
+        # against PostgreSQL immediately before the financial transition.
+        require(
+            isinstance(a.get("amr"), list)
+            and "mfa" in a["amr"]
+            and a.get("acr") == "urn:platform:step-up"
+            and isinstance(a.get("admin_grant_id"), str),
+            403,
+        )
+        try:
+            UUID(a["admin_grant_id"])
+        except (ValueError, TypeError):
+            require(False, 403)
     return Actor(
         uid,
         "user" if subject == "delegated_user" else subject,
@@ -93,4 +108,6 @@ def resource_actor(a, method, path):
         client,
         scopes,
         frozenset(a.get("products", [])),
+        a.get("admin_grant_id") if subject == "admin" else None,
+        a.get("jti"),
     )

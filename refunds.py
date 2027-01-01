@@ -3,6 +3,7 @@
 from uuid import uuid4
 from db_provider import engine, one, run
 from ledger import financial_status, replay, remember, locked, incident
+import admin_control
 from events import emit
 from models import require, digest
 from providers import Return, Review
@@ -23,12 +24,16 @@ async def balance(c, p):
     )
 
 
-async def reserve(actor, key, id, data, registry):
+async def reserve(actor, key, id, data, registry, step_up=False):
     actor.admin()
     async with engine.begin() as c:
         old, args = await replay(c, actor.id, "refund", key, dict(payment=id, **data))
         if old:
             return await one(c, "select * from refunds where id=:id", id=old)
+        if step_up:
+            await admin_control.consume(
+                c, actor, "refunds:create", "refund.create", id, key
+            )
         o, p = await payment(c, id)
         require(not p["refund_review"])
         bank = registry(p["provider"])
@@ -216,7 +221,7 @@ async def notification(row, bank):
         await settle(c, r, fact, row, source="bank_webhook_read")
 
 
-async def attest(actor, key, pid, data):
+async def attest(actor, key, pid, data, step_up=False):
     actor.admin()
     async with engine.begin() as c:
         old, args = await replay(
@@ -224,6 +229,10 @@ async def attest(actor, key, pid, data):
         )
         if old:
             return await one(c, "select * from refunds where id=:id", id=old)
+        if step_up:
+            await admin_control.consume(
+                c, actor, "refunds:reconcile", "refund.reconcile", pid, key
+            )
         _, p = await payment(c, pid)
         require(
             data["payment_ref"] == p["provider_payment_id"]

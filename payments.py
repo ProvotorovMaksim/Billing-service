@@ -82,7 +82,7 @@ async def refund(
     id: int, data: Refund, actor: Actor = Depends(authenticate), k: str = Depends(key)
 ):
     await admin_product(actor, id)
-    r = await refunds.reserve(actor, k, id, data.model_dump(), registry)
+    r = await refunds.reserve(actor, k, id, data.model_dump(), registry, step_up=True)
     return {k: r[k] for k in ("id", "payment_id", "amount_minor", "status")}
 
 
@@ -174,7 +174,7 @@ async def reconcile_statement(
     k: str = Depends(key),
 ):
     await admin_product(actor, id)
-    r = await refunds.attest(actor, k, id, data.model_dump())
+    r = await refunds.attest(actor, k, id, data.model_dump(), step_up=True)
     return {key: r[key] for key in ("id", "payment_id", "amount_minor", "status")}
 
 

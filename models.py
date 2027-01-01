@@ -41,6 +41,8 @@ class Actor:
     client_id: str = ""
     scopes: frozenset = frozenset()
     products: frozenset | None = None
+    grant_id: str | None = None
+    jti: str | None = None
 
     @property
     def user_id(self):

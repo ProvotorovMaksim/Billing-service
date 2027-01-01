@@ -19,17 +19,16 @@ the e-commerce client; an admin token with the wrong scope; production mode;
 and `BANK_MODE=live`. These checks are authorization controls, not evidence
 that a business operator has been provisioned.
 
-## Proposed step-up procedure (commercial blocker)
+## Step-up procedure (production remains blocked)
 
-Before enabling an administrative operation in a non-test environment, the
-identity service and the owner must approve a short-lived RS256/JWKS token
+The identity service and the owner approve a short-lived RS256/JWKS token
 issued for the `billing` audience. The approval record must identify the
 operator, operation, payment or statement scope, expiry (maximum five minutes),
-unique `jti`, and a second-factor/step-up result (`amr`/`acr`). Billing must
-reject the operation unless that step-up assertion is present and must record
-the approval reference in the financial audit record. This claim-level step-up
-enforcement is intentionally not enabled by this PR; until it is implemented
-and reviewed, production admin remains blocked.
+unique `jti`, and a second-factor/step-up result (`amr`/`acr`). Billing now
+rejects the operation unless that assertion is present, atomically consumes the
+matching one-use `admin_grants` row, and appends an `admin_audit` record. The
+production environment remains blocked until the owner approves the non-test
+identity integration and its revocation store.
 
 The intended grant/revoke sequence is:
 
@@ -57,9 +56,9 @@ entitlement must be a separate incident, never a rewrite of the payment fact.
 Run the authorization regression with synthetic claims:
 
 ```sh
-APP_ENV=test BANK_MODE=off python -m pytest -q tests/test_admin_access.py
+APP_ENV=test BANK_MODE=off python -m pytest -q tests/test_admin_access.py tests/test_admin_step_up.py
 ```
 
 Do not put real credentials in fixtures or CI. Enabling this capability for a
-commercial environment requires a separately reviewed implementation of the
-step-up claim, revocation store, audit persistence and operator runbook.
+commercial environment requires a separately reviewed non-test issuer,
+revocation store and operator runbook.
