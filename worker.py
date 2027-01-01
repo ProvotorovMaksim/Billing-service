@@ -9,7 +9,13 @@ from settings import validate
 async def dependencies(broker):
     async with engine.connect() as c:
         version = await one(c, "select min(version_num) as version_num from alembic_version having count(*)=1")
-        if not version or version["version_num"] != "bill_eligibility":
+        # Workers must not run against a schema older than the current
+        # security-control head.  ``bill_eligibility`` is retained as a
+        # compatibility head for databases created before admin controls were
+        # introduced; normal migrations end at ``bill_admin_controls``.
+        if not version or version["version_num"] not in {
+            "bill_eligibility", "bill_admin_controls"
+        }:
             raise RuntimeError("Migration pending")
     if broker is not None:
         metadata = await asyncio.to_thread(broker.list_topics, timeout=5)
