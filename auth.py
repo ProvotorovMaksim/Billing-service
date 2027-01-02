@@ -82,7 +82,7 @@ def resource_actor(a, method, path):
     else:
         require(
             subject == "admin"
-            and client == "operations"
+            and client == "control-center"
             and getenv("APP_ENV") == "test"
             and getenv("BANK_MODE") == "off",
             403,
@@ -91,14 +91,25 @@ def resource_actor(a, method, path):
         # owner-controlled authorization procedure.  The grant is checked
         # against PostgreSQL immediately before the financial transition.
         require(
-            isinstance(a.get("amr"), list)
-            and "mfa" in a["amr"]
-            and a.get("acr") == "urn:platform:step-up"
-            and isinstance(a.get("admin_grant_id"), str),
+            client == "control-center"
+            and a.get("act") == {"sub": "svc:control-center"}
+            and isinstance(a.get("amr"), list)
+            and "webauthn" in a["amr"]
+            and a.get("acr") == "urn:pac:admin:webauthn"
+            and isinstance(a.get("operator_id"), str)
+            and a.get("operator_id") == a.get("sub")
+            and isinstance(a.get("roles"), list)
+            and set(a["roles"]) & {"Owner", "Finance"}
+            and isinstance(a.get("grant_id"), str)
+            and isinstance(a.get("operation"), str)
+            and isinstance(a.get("resource"), str)
+            and isinstance(a.get("params_sha256"), str)
+            and len(a["params_sha256"]) == 64
+            and all(ch in "0123456789abcdef" for ch in a["params_sha256"]),
             403,
         )
         try:
-            UUID(a["admin_grant_id"])
+            UUID(a["grant_id"])
         except (ValueError, TypeError):
             require(False, 403)
     return Actor(
@@ -108,11 +119,11 @@ def resource_actor(a, method, path):
         client,
         scopes,
         frozenset(a.get("products", [])),
-        a.get("admin_grant_id") if subject == "admin" else None,
+        a.get("grant_id") if subject == "admin" else None,
         a.get("jti"),
-        a.get("admin_operation"),
-        a.get("admin_resource"),
-        a.get("admin_params_sha256"),
+        a.get("operation"),
+        a.get("resource"),
+        a.get("params_sha256"),
         __import__("datetime").datetime.fromtimestamp(a["exp"], __import__("datetime").timezone.utc)
         if subject == "admin" and a.get("exp") else None,
     )

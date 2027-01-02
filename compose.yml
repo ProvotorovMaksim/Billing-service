@@ -44,9 +44,9 @@ services:
       - ./scripts/kafka-ready.sh:/usr/local/bin/kafka-ready:ro
     healthcheck:
       test: ["CMD","/usr/local/bin/kafka-ready"]
-      interval: 10s
-      timeout: 20s
-      start_period: 15s
+      interval: 15s
+      timeout: 240s
+      start_period: 60s
       retries: 30
   migrate:
     <<: *app

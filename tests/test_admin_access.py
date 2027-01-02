@@ -15,16 +15,22 @@ REFUND = "/api/v2/payments/{id}/refunds"
 RECONCILE = "/api/v2/payments/{id}/refunds/reconcile"
 
 
-def claims(*, scope, token_kind="admin", client_id="operations"):
+def claims(*, scope, token_kind="admin", client_id="control-center"):
     return {
         "sub": "7",
         "client_id": client_id,
         "token_kind": token_kind,
         "scope": scope,
         "products": [1],
-        "amr": ["mfa"],
-        "acr": "urn:platform:step-up",
-        "admin_grant_id": "00000000-0000-0000-0000-000000000007",
+        "amr": ["webauthn"],
+        "acr": "urn:pac:admin:webauthn",
+        "grant_id": "00000000-0000-0000-0000-000000000007",
+        "operator_id": "7",
+        "roles": ["Owner"],
+        "act": {"sub": "svc:control-center"},
+        "operation": "refund.create",
+        "resource": "payment-1",
+        "params_sha256": "0" * 64,
     }
 
 
@@ -75,7 +81,7 @@ def test_admin_guard_is_closed_outside_test_bank_off(monkeypatch):
 def test_admin_requires_step_up_claims(monkeypatch):
     monkeypatch.setenv("APP_ENV", "test")
     monkeypatch.setenv("BANK_MODE", "off")
-    for missing in ({"amr": []}, {"acr": "urn:platform:password"}, {"admin_grant_id": "not-a-uuid"}):
+    for missing in ({"amr": []}, {"acr": "urn:platform:password"}, {"grant_id": "not-a-uuid"}, {"act": {"sub": "svc:other"}}):
         claim = claims(scope="billing:refunds:create")
         claim.update(missing)
         denied(claim, "POST", REFUND)
