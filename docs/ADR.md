@@ -26,3 +26,15 @@
 
 ## ADR 010. Версии подписок
 Сохраняем billing.events.v1 и schema_version=1. Добавлен aggregate_version для каждого нового события подписки. Инкремент под блокировкой строки в той же транзакции. Устаревший snapshot фиксируется в Inbox без эффекта. При разрыве принимается новейший полный snapshot, ставится subscription_cursor.repair. Для исторических событий без версии запрашивается сверка без перезаписи. Доверенный fetch получает актуальный snapshot через service JWT, repair_cursor повторно проверяет версию под блокировкой. Финансовые события получают независимую дедупликацию по event_id. Никаких гарантий exactly-once между системами. Перед включением обновить получателей новых типов либо изолировать старые подписки на проекции payment. Клиенты с жёстким enum должны пройти обновление первыми.
+
+## 009. Eligibility and Identity v4
+Persist nullable device limit, features and months when the order is inserted. Resolve the effective term by time and revoked_at, never infer missing historical values from a newer tariff. A null limit prohibits provisioning. No changes to financial transitions. Existing pinned RS256 deployments stay separate from the opt-in v4 issuer. Production v4 admin disabled pending step-up.
+
+
+## 010 · Single verifier for Platform v4
+
+Supersedes the pinned deployment option in ADR 009. Only the configured
+Identity HTTPS JWKS may verify RS256 access tokens. Reject static keys,
+other profiles and mismatched audience at startup. Existing pinned staging
+must stay on its prior revision until a separately approved cutover.
+No changes to ledger data, account identifiers or schema.

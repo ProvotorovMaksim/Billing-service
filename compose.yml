@@ -8,7 +8,9 @@ x-app: &app
     DATABASE_URL: postgresql+asyncpg://billing:${POSTGRES_PASSWORD:?generate hex password}@db/billing_test
     KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     BANK_MODE: "off"
-    JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:-}
+    AUTH_PROFILE: ${AUTH_PROFILE:-v4}
+    JWT_CA_FILE: ${JWT_CA_FILE:-}
+    REVOKED_KIDS: ${REVOKED_KIDS:-}
     JWT_AUDIENCE: ${JWT_AUDIENCE:-billing}
     JWT_ISSUER: ${JWT_ISSUER:-}
   depends_on:
@@ -38,11 +40,14 @@ services:
       KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    volumes:
+      - ./scripts/kafka-ready.sh:/usr/local/bin/kafka-ready:ro
     healthcheck:
-      test: ["CMD","/opt/kafka/bin/kafka-topics.sh","--bootstrap-server","kafka:9092","--list"]
-      interval: 10s
-      timeout: 15s
-      retries: 15
+      test: ["CMD","/usr/local/bin/kafka-ready"]
+      interval: 15s
+      timeout: 240s
+      start_period: 60s
+      retries: 30
   migrate:
     <<: *app
     depends_on:

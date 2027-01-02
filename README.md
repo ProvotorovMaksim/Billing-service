@@ -13,9 +13,9 @@ docker compose run --rm tests
 docker compose down -v   # только в одноразовом тестовом проекте
 ```
 
-Локальный демостенд запускается в другом проекте командой `docker compose -p billing-demo up --build` с тем же экспортом пароля. Порт 127.0.0.1:8008. В compose имена БД и адрес Kafka заданы для изолированной сети. JWT_PUBLIC_KEY — PEM с литералами backslash-n либо переносами. Для входа нужен также JWT_ISSUER и JWT_AUDIENCE. Без настройки авторизации доступны публичное чтение и health. Настройки банков в тестовый Compose не передаются.
+Локальный демостенд запускается в другом проекте командой `docker compose -p billing-demo up --build` с тем же экспортом пароля. Порт 127.0.0.1:8008. HTTP в демостенде подходит только для публичных маршрутов и проверки готовности. Защищённые маршруты требуют прямого HTTPS. В compose имена БД и адрес Kafka заданы для изолированной сети. Для запуска API нужен JWT_ISSUER. Готовность требует доступного JWKS. Настройки банков в тестовый Compose не передаются.
 
-Для отдельных процессов задайте переменные из .env.example через окружение. Установите requirements.txt, выполните один раз `alembic upgrade head`, затем запустите `uvicorn main:app --host 127.0.0.1 --port 8008 --no-access-log --no-proxy-headers` и отдельно `python worker.py publish`, `python worker.py reconcile`, `python worker.py expire`. Для тестов вне Docker нужны PYTHONPATH=., BILLING_TEST=yes, DATABASE_URL с БД billing_test, LOCAL_KAFKA=127.0.0.1:39192. Запуск `python -m pytest -q`. Без LOCAL_KAFKA интеграция с брокером пропускается.
+Для отдельных процессов задайте переменные из .env.example через окружение. Установите requirements.txt, выполните один раз `alembic upgrade head`, затем запустите `uvicorn main:app --host 127.0.0.1 --port 8008 --no-access-log --no-proxy-headers --ssl-certfile "$TLS_CERT_FILE" --ssl-keyfile "$TLS_KEY_FILE"` и отдельно `python worker.py publish`, `python worker.py reconcile`, `python worker.py expire`. Для тестов вне Docker нужны PYTHONPATH=., BILLING_TEST=yes, DATABASE_URL с БД billing_test, LOCAL_KAFKA=127.0.0.1:39192. Запуск `python -m pytest -q`. Без LOCAL_KAFKA интеграция с брокером пропускается.
 
 ## HTTP
 RS256 Bearer с положительным sub, exp, iss, aud. Роль user по умолчанию. Заголовок X-User-Id игнорируется.
@@ -46,3 +46,19 @@ RS256 Bearer с положительным sub, exp, iss, aud. Роль user п�
 - GET /tariffs и /tariffs/ принимают product_id, по умолчанию 1. Идентификатор тарифа остаётся глобальным.
 - Для v2 и незавершённых legacy-ответов читайте next_action. При reconciling старый POST возвращает 202 и Retry-After. Опрашивайте GET /api/v2/payments/{id}. При continue_payment используйте redirect_url. У старого успешного checkout сохранена исходная форма ответа. При paid завершите UI и проверьте право отдельно. При await_capture дождитесь списания. При await_bank_closure нет доступной ссылки, дождитесь закрытия в банке. При contact_support передайте внутренний id оператору. При retry_order клиент может явно создать попытку по тому же order_id с новым ключом через v2. Даже при потере ответа не создавайте другой заказ автоматически.
 - GET /api/v2/subscriptions/{id}/snapshot возвращает актуальное состояние для service/admin, включая истечение и версию. POST /api/v2/payments/{id}/refunds/reconcile доступен только admin с Idempotency-Key. См. [регламент](docs/RUNBOOK.md).
+
+## Optional v4 resource server
+
+Apply alembic upgrade head on the separate database. bill_eligibility adds nullable order limits. Preserve historical terms. Missing limits must not authorize new provisioning. Roll back via compatible binaries or a verified restore, never a destructive downgrade.
+
+### JWT verification
+
+Only the v4 profile is available. The selector may be omitted. Other profiles,
+static keys, shared secrets and algorithms other than RS256 fail validation.
+The API requires JWT_ISSUER (HTTPS origin) and fetches /.well-known/jwks.json.
+Readiness requires a usable key. A mounted JWT_CA_FILE is optional.
+REVOKED_KIDS is a space-separated denylist. Use a dedicated TLS deployment.
+JWT_AUDIENCE is fixed to billing. Access tokens require at+jwt, kid, the
+operation scope, permitted actor and client, plus product and ownership
+checks where applicable. Token verification failure never enables legacy
+authorization. Protect the migration and worker network separately.

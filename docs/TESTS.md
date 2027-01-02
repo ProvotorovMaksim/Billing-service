@@ -80,3 +80,40 @@ E. python -m pytest -q tests/test_contract.py --tb=short, 3 passed in 11.11s. AS
 - docker compose --profile test config -q, docker buildx build --load --build-context wheels=../wheels -f dockerfile, запуск собранного образа с --network none и python -m pytest -q -p no:cacheprovider tests/test_domain.py tests/test_transport.py tests/test_recovery.py::test_links — 7 passed за 10,06 с. Отдельно в образе pytest --collect-only обнаружил 50 тестов. Nginx -t на изолированном конфиге с обоими include прошёл. Ruff --select F и валидация обоих примеров Draft 2020-12 прошли.
 - Изменения каждого локального коммита проверяются по списку файлов и шаблонам приватных ключей, паролей, токенов, контактов и длинных строк. Найденные совпадения проверены вручную. В тестах только синтетические и демонстрационные значения. Это не аудит всей истории.
 - Ветка предназначена для повторного ревью и изолированного staging с отключёнными банками. Не выполнялись push, внешняя CI, полный запуск Compose в целевой сети, операции с деньгами или изменения соседей. Не проверены реальные лимиты, цепочка proxy, согласованность внешних consumer, дежурные алерты, выписки, реальные идентификаторы операций, возвраты и восстановление URL на банковских стендах. Для включения потребуются подтверждение банка, регламент архива доказательств, отработка ручного снятия блокировки и проверки из RUNBOOK.md. Контракт GetQrState не распространять на карточные операции.
+
+## Platform v4 integration
+Run only with the disposable billing_test database and Kafka. The two added tests cover a mutable tariff after purchase, actor ownership, key caching and claim rejection. The synthetic HTTPS probe additionally verifies delegated order replay and disabled banking. No test creates production rights.
+
+The full cold run had 49 passes, two failures and a fixture error (key insert lock timeout in test_concurrent, rollback timeout and snapshot setup timeout). The warm run passed those scenarios but timed out waiting 60 seconds for worker startup, 51 passed. Do not waive these timeouts. Repeat on a reserved runner before accepting a release. See the integration report for targeted reruns.
+
+## Concurrent checkout regression on platform-v4
+
+At 0d16330 both full runs failed at the api_keys unique insert.
+A standalone run could pass. PostgreSQL showed up to 14 transaction-ID
+waiters behind the creating transaction. With 24 buyers, the pool could
+check out 5 + 10 connections. The preceding recovery tests left zero
+checked out at test entry. Their replay also exposed contention on the
+queue advisory lock during the 24 duplicate notifications.
+
+Order creation reserves its key before plan and subscription locks.
+Payment creation uses a separate key before locking the order, product
+and subscription. Both finalize their resource before the caller commits.
+The bank mock runs after commit. Local waiters now defer work while the
+creator builds the resource. At READ COMMITTED, a fresh snapshot resolves
+each replay. A nonblocking transaction advisory lock elects a writer on
+miss. The unique constraint covers snapshot races. Continued contention
+can return 503 after the five-second probe budget. Local waits can retain
+pool connections. Inbox serialization is per loop and duplicate identity,
+with the database still enforcing deduplication and backlog limits.
+
+Use only disposable billing_test and an isolated Kafka broker. Run
+`python -m pytest -q -p no:cacheprovider` with these selectors in order.
+
+- `tests/test_reliability.py::test_concurrent` alone passed in 48.85s.
+- `tests/test_key_contention.py tests/test_recovery.py tests/test_reliability.py::test_concurrent tests/test_reliability.py::test_rollback` passed 8/8 in 88.88s.
+  SQL tracing counted one claim insert per scope in test_concurrent,
+  down from 25 order attempts (including the conflicting payload) and
+  24 payment attempts. The overlap tests cover commit, rollback and
+  read-only replay on independent connections with a 100ms waiter lock timeout.
+- Full runs use no selectors after `python -m alembic upgrade head`.
+  Cold 59/59 in 663.70s. Warm 59/59 in 638.35s with the same database and broker.

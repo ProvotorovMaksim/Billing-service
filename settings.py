@@ -1,5 +1,4 @@
 from os import getenv
-from pydantic import SecretStr
 
 
 def db_url():
@@ -19,14 +18,44 @@ def brokers():
 
 
 def secret(name):
+    from pydantic import SecretStr
+
     value = SecretStr(getenv(name, ""))
     if not value.get_secret_value():
         raise RuntimeError("Missing " + name)
     return value
 
 
+def validate_profile():
+    # An omitted selector has only one meaning. No verifier fallback.
+    if getenv("AUTH_PROFILE", "v4") != "v4":
+        raise RuntimeError("Only AUTH_PROFILE=v4 is supported")
+    if getenv("JWT_AUDIENCE", "billing") != "billing":
+        raise RuntimeError("Expected JWT_AUDIENCE=billing")
+    if any(getenv(k) for k in ("JWT_PUBLIC_KEY", "JWT_SECRET_KEY", "JWT_SECRET")):
+        raise RuntimeError("Only JWKS verification is supported")
+    for option in ("ALGORITHM", "JWT_ALGORITHM"):
+        if getenv(option, "RS256") != "RS256":
+            raise RuntimeError("Only RS256 is supported")
+
+
+def validate_auth():
+    from access_v4 import keys
+    from fastapi import HTTPException
+
+    validate_profile()
+    secret("JWT_ISSUER")
+    try:
+        keys()  # Check the HTTPS origin and trust store without network I/O.
+    except (HTTPException, OSError, ValueError):
+        raise RuntimeError("Invalid JWKS issuer or trust store") from None
+
+
 def validate():
     brokers()
+    validate_profile()
+    if getenv("APP_ENV") == "production":
+        validate_auth()
     if getenv("APP_ENV", "development") not in ("production", "development", "test"):
         raise RuntimeError("Invalid environment")
     for name in ("YOOKASSA_ENABLED", "TBANK_ENABLED"):
@@ -38,8 +67,6 @@ def validate():
     if getenv("LEGACY_TOPIC", "") not in ("", "payment", "payment_success"):
         raise RuntimeError("Invalid projection")
     if getenv("APP_ENV", "development") == "production":
-        for name in ("JWT_PUBLIC_KEY", "JWT_AUDIENCE", "JWT_ISSUER"):
-            secret(name)
         if getenv("BANK_MODE") == "sandbox":
             raise RuntimeError("Separate environments required")
     if getenv("BANK_MODE") == "live" and (

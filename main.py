@@ -1,3 +1,6 @@
+from settings import validate_auth
+from access_v4 import keys
+from starlette.concurrency import run_in_threadpool
 from fastapi import Depends
 from auth import authenticate
 from models import require
@@ -13,6 +16,7 @@ import tariffs, subscriptions, payments
 
 @asynccontextmanager
 async def lifespan(app):
+    validate_auth()
     http = providers.configure()
     try:
         yield
@@ -47,10 +51,12 @@ async def live():
 
 @app.get("/health/ready")
 async def ready():
+    await run_in_threadpool(keys().get)
     async with engine.connect() as c:
         if await one(
             c,
-            "select version_num from alembic_version where version_num='bill_intake'",
+            """select version_num from alembic_version
+               where version_num in ('bill_eligibility','bill_admin_controls','admin_grant_binding')""",
         ):
             return {"status": "ready"}
     return JSONResponse({"status": "migrating"}, 503)

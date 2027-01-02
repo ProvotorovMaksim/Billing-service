@@ -3,11 +3,12 @@
 from decimal import Decimal
 from dataclasses import dataclass
 import hashlib, json
-from fastapi import HTTPException
 
 
 def require(condition, status=409):
     if not condition:
+        from fastapi import HTTPException
+
         raise HTTPException(status, "Request rejected")
 
 
@@ -34,11 +35,36 @@ def digest(data):
 
 @dataclass(frozen=True)
 class Actor:
-    id: int
+    id: int | None
     role: str
+    actor_kind: str = ""
+    client_id: str = ""
+    scopes: frozenset = frozenset()
+    products: frozenset | None = None
+    grant_id: str | None = None
+    jti: str | None = None
+    grant_operation: str | None = None
+    grant_resource: str | None = None
+    grant_params_sha256: str | None = None
+    grant_expires_at: object | None = None
+
+    @property
+    def user_id(self):
+        return None if self.role == "service" else self.id
+
+    @property
+    def service_id(self):
+        return (
+            self.client_id
+            if self.role == "service" or self.actor_kind == "delegated_user"
+            else None
+        )
+
+    def product(self, p):
+        require(self.products is None or p in self.products, 403)
 
     def owns(self, user):
-        require(self.id == user or self.role == "admin", 403)
+        require((self.role == "user" and self.id == user) or self.role == "admin", 403)
 
     def admin(self):
         require(self.role == "admin", 403)

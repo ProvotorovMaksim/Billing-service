@@ -37,7 +37,9 @@ async def ensure_subscription(c, uid, t):
 async def add(data: Subscription, actor: Actor = Depends(authenticate)):
     actor.owns(data.user_id)
     async with engine.begin() as c:
-        row = await ensure_subscription(c, data.user_id, await plan(c, data.tariff_id))
+        t = await plan(c, data.tariff_id)
+        actor.product(t["product_id"])
+        row = await ensure_subscription(c, data.user_id, t)
         return {**data.model_dump(), "id": row["id"]}
 
 
@@ -45,6 +47,7 @@ async def add(data: Subscription, actor: Actor = Depends(authenticate)):
 async def current(
     user_id: int, product_id: int = 1, actor: Actor = Depends(authenticate)
 ):
+    actor.product(product_id)
     if actor.role != "service":
         actor.owns(user_id)
     async with engine.connect() as c:
@@ -55,6 +58,7 @@ async def current(
             p=product_id,
         )
         require(row, 404)
+        actor.product(row["product_id"])
         return row
 
 
@@ -63,9 +67,33 @@ async def entitlement(
     product_id: int, user_id: int, actor: Actor = Depends(authenticate)
 ):
     require(actor.role in ("service", "admin"), 403)
-    s = await current(user_id, product_id, actor)
+    async with engine.begin() as c:
+        await lock(c, f"sub:{user_id}:{product_id}")
+        actor.product(product_id)
+        s = await one(
+            c,
+            f"select * from subscriptions where user_id=:u and product_id=:p and {VALID} for share",
+            u=user_id,
+            p=product_id,
+        )
+        require(s, 404)
+        term = (
+            await one(
+                c,
+                """select o.version,o.plan_max_devices,o.plan_features,o.plan_months,a.effective_end from applied_entitlements a join orders o on o.id=a.order_id where a.subscription_id=:id and a.revoked_at is null and a.effective_start<=now() and a.effective_end>now()""",
+                id=s["id"],
+            )
+            or {}
+        )
+
     return {
         "active": True,
+        "aggregate_version": s["aggregate_version"],
+        "limits_version": term.get("version"),
+        "max_devices": term.get("plan_max_devices"),
+        "features": term.get("plan_features"),
+        "duration_months": term.get("plan_months"),
+        "limits_until": term.get("effective_end"),
         "user_id": user_id,
         "product_id": product_id,
         "subscription_id": s["id"],
@@ -80,6 +108,7 @@ async def get(id: int, actor: Actor = Depends(authenticate)):
             c, f"select *,({VALID}) entitled from subscriptions where id=:id", id=id
         )
         require(s, 404)
+        actor.product(s["product_id"])
         actor.owns(s["user_id"])
         if s["status"] == "ACTIVE" and not s["entitled"]:
             s["status"] = "EXPIRED"
@@ -96,4 +125,5 @@ async def snapshot(id: int, actor: Actor = Depends(authenticate)):
             id=id,
         )
         require(row, 404)
+        actor.product(row["product_id"])
         return row

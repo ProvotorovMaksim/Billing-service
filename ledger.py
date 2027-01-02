@@ -1,16 +1,48 @@
 """All financial transitions take locks in order -> payment -> subscription order."""
 
+import asyncio
+from weakref import WeakValueDictionary
 from uuid import uuid4
 from datetime import timedelta
 from db_provider import engine, run, one, lock
 from models import digest, require, transition, minor
-from subscriptions import plan, ensure_subscription
 from events import emit
 
 
 async def replay(c, uid, scope, key, data):
     args = dict(u=uid, s=scope, k=key, h=digest(data))
-    # Contenders wait only for the creator. No exclusive lock convoy on replay.
+    if scope in ("order", "attempt"):
+        # READ COMMITTED gives each probe a fresh snapshot. Only the elected
+        # writer touches the unique index. A hash collision can delay a claim
+        # but never selects a resource (the lookup uses the full key).
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5
+        delay = 0.05
+        while True:
+            row = await one(
+                c,
+                """with saved as materialized (
+                     select request_hash,resource from api_keys
+                     where subject=:u and scope=:s and key=:k
+                   )
+                   select request_hash,resource,false as acquired from saved
+                   union all
+                   select null,null,pg_try_advisory_xact_lock(76192,hashtext(:gate))
+                   where not exists (select from saved)""",
+                gate=digest([uid, scope, key]),
+                **args,
+            )
+            if row["resource"] is not None:
+                require(row["resource"] and row["request_hash"] == args["h"])
+                return row["resource"], args
+            if row["acquired"]:
+                break
+            remaining = deadline - loop.time()
+            require(remaining > 0, 503)
+            await asyncio.sleep(min(delay, remaining))
+            delay = min(delay * 2, 0.5)
+    # A previous owner could commit between snapshot and election. Keep
+    # the unique constraint and read the winner in a separate statement.
     winner = await one(
         c,
         """insert into api_keys(subject,scope,key,request_hash,resource)
@@ -35,7 +67,31 @@ async def remember(c, args, id):
     )
 
 
+_creating = {}
+
+
+async def _single_writer(operation, c, uid, scope, key, *args):
+    # Avoid a burst of polling on the same local miss. Never share uncommitted
+    # results. On wakeup each caller still verifies the key in PostgreSQL.
+    identity = (asyncio.get_running_loop(), uid, scope, key)
+    pending = _creating.get(identity)
+    if pending is not None:
+        await pending.wait()
+        return await operation(c, uid, key, *args, scope)
+    _creating[identity] = asyncio.Event()
+    try:
+        return await operation(c, uid, key, *args, scope)
+    finally:
+        _creating.pop(identity).set()
+
+
 async def order_in(c, uid, key, data, scope="order"):
+    return await _single_writer(_order_in, c, uid, scope, key, data)
+
+
+async def _order_in(c, uid, key, data, scope):
+    from subscriptions import plan, ensure_subscription
+
     old, args = await replay(c, uid, scope, key, data)
     if old:
         return await one(c, "select * from orders where id=:id", id=old)
@@ -55,14 +111,17 @@ async def order_in(c, uid, key, data, scope="order"):
         s = await ensure_subscription(c, uid, t)
     order = await one(
         c,
-        """insert into orders(id,user_id,product_id,tariff_id,subscription_id,name,version,period_days,amount_minor,currency)
- values(:id,:u,:product_id,:tariff,:sid,:name,:version,:period_days,:amount_minor,:currency) returning *""",
+        """insert into orders(id,user_id,product_id,tariff_id,subscription_id,name,version,period_days,amount_minor,currency,plan_max_devices,plan_features,plan_months)
+ values(:id,:u,:product_id,:tariff,:sid,:name,:version,:period_days,:amount_minor,:currency,:max_devices,:features,:duration_months) returning *""",
         **{
             k: t[k]
             for k in (
                 "product_id",
                 "name",
                 "version",
+                "max_devices",
+                "features",
+                "duration_months",
                 "period_days",
                 "amount_minor",
                 "currency",
@@ -78,6 +137,10 @@ async def order_in(c, uid, key, data, scope="order"):
 
 
 async def attempt(c, uid, key, oid, registry, scope="attempt"):
+    return await _single_writer(_attempt, c, uid, scope, key, oid, registry)
+
+
+async def _attempt(c, uid, key, oid, registry, scope):
     old, args = await replay(c, uid, scope, key, {"id": str(oid)})
     if old:
         return await one(c, "select * from payments where id=:id", id=int(old)), None
@@ -282,6 +345,11 @@ async def initiate(p, bank):
         return await one(c, "select * from payments where id=:id", id=p["id"])
 
 
+# Coalesce local contention before entering the inbox transaction. The
+# database still counts every delivery and arbitrates between processes.
+_inbox_locks = WeakValueDictionary()
+
+
 async def accept(provider, account, hook):
     from intake import take
 
@@ -297,7 +365,9 @@ async def accept(provider, account, hook):
                 )
             )
     require(await take(f"hook.{provider}.{priority}", 80 if priority else 12), 429)
-    async with engine.begin() as c:
+    identity = (asyncio.get_running_loop(), provider, account, args["k"])
+    gate = _inbox_locks.setdefault(identity, asyncio.Lock())
+    async with gate, engine.begin() as c:
         duplicate = await one(
             c,
             "update webhook_inbox set duplicates=duplicates+1 where provider=:p and account=:a and dedup_key=:k returning *",
