@@ -40,11 +40,14 @@ services:
       KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    volumes:
+      - ./scripts/kafka-ready.sh:/usr/local/bin/kafka-ready:ro
     healthcheck:
-      test: ["CMD","/opt/kafka/bin/kafka-topics.sh","--bootstrap-server","kafka:9092","--list"]
+      test: ["CMD","/usr/local/bin/kafka-ready"]
       interval: 10s
-      timeout: 15s
-      retries: 15
+      timeout: 20s
+      start_period: 15s
+      retries: 30
   migrate:
     <<: *app
     depends_on:

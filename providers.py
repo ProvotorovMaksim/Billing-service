@@ -439,6 +439,85 @@ class TBank(Client):
         raise Review()
 
 
+class Synthetic:
+    """Deterministic in-memory provider used only by disposable test stands.
+
+    It has no network client, credentials, or production configuration path.
+    ``configure`` refuses to register it unless APP_ENV=test and the explicit
+    SYNTHETIC_PROVIDER_ENABLED=1 flag are both present.
+    """
+
+    account = "synthetic-test"
+
+    def __init__(self):
+        self.payments = {}
+        self.by_key = {}
+        self.refunds = {}
+        self.refunds_by_key = {}
+
+    @staticmethod
+    def _external(prefix, value):
+        return prefix + "-" + hashlib.sha256(str(value).encode()).hexdigest()[:24]
+
+    def _failure(self, operation):
+        outcome = os.getenv("SYNTHETIC_" + operation.upper() + "_OUTCOME", "success")
+        if outcome == "timeout":
+            raise Temporary()
+        if outcome == "reject":
+            raise Rejected()
+
+    async def create_payment(self, p):
+        self._failure("init")
+        key = str(p["provider_idempotency_key"])
+        if key in self.by_key:
+            return self.by_key[key]
+        external = self._external("pay", key)
+        fact = Fact(external, self.account, p["merchant_order_ref"], p["amount_minor"], "RUB", "SUCCEEDED", "synthetic_succeeded", "https://synthetic.invalid/pay/" + external)
+        self.payments[external] = fact
+        result = Created(external, fact.url)
+        self.by_key[key] = result
+        return result
+
+    async def get_payment(self, id):
+        self._failure("get")
+        require(id in self.payments, 404)
+        return self.payments[id]
+
+    async def reconcile_order(self, p):
+        matches = [x for x in self.payments.values() if x.ref == p["merchant_order_ref"]]
+        require(len(matches) == 1, 502)
+        return matches[0]
+
+    def verify(self, data):
+        require(data.get("provider") == "synthetic" and data.get("event") in {"payment.succeeded", "payment.canceled", "refund.succeeded"}, 422)
+        return Hook(external=identifier(data["external"]), kind="refund" if data["event"] == "refund.succeeded" else "payment", event=data["event"], ref=data.get("ref"), amount=data.get("amount"))
+
+    async def cancel(self, p, key):
+        self._failure("cancel")
+        fact = await self.get_payment(p["provider_payment_id"])
+        cancelled = Fact(fact.external, fact.account, fact.ref, fact.amount, fact.currency, "CANCELLED", "synthetic_cancelled", fact.url)
+        self.payments[fact.external] = cancelled
+        return cancelled
+
+    async def refund(self, p, r):
+        self._failure("refund")
+        key = str(r["id"])
+        if key in self.refunds_by_key:
+            return self.refunds_by_key[key]
+        fact = await self.get_payment(p["provider_payment_id"])
+        returned = sum(x.amount for x in self.refunds.values() if x.payment == fact.external)
+        require(returned + r["amount_minor"] <= fact.amount, 422)
+        result = Return(self._external("refund", key), fact.external, r["amount_minor"], "SUCCEEDED", key)
+        self.refunds[result.external] = result
+        self.refunds_by_key[key] = result
+        return result
+
+    async def get_refund(self, id):
+        self._failure("refund_read")
+        require(id in self.refunds, 404)
+        return self.refunds[id]
+
+
 banks: dict[str, PaymentProvider] = {}
 
 
@@ -452,7 +531,12 @@ def configure():
 
     settings.validate()
     mode = os.getenv("BANK_MODE", "off")
-    if mode == "off":
+    if mode == "off" and os.getenv("SYNTHETIC_PROVIDER_ENABLED") != "1":
+        return None
+    if os.getenv("SYNTHETIC_PROVIDER_ENABLED") == "1":
+        require(os.getenv("APP_ENV") == "test" and mode == "off", 503)
+        banks.clear()
+        banks["synthetic"] = Synthetic()
         return None
     import httpx
 
